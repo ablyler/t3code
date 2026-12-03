@@ -160,6 +160,50 @@ describe("resolveIssueLinkTarget", () => {
     ]).toEqual(["p2", "p1"]);
   });
 
+  it("reads a Shortcut story link through a project bound to Shortcut in that workspace", () => {
+    const trackers = {
+      trackers: [
+        {
+          tracker: IssueTrackerKind.make("shortcut"),
+          displayName: "Shortcut",
+          host: "app.shortcut.com",
+          scopeNoun: "workflow",
+          credential: { label: "API token", helpUrl: null },
+          connected: true,
+          account: "Alice",
+          detail: null,
+          workspace: "acme",
+          scopes: [{ key: "500", name: "Engineering" }],
+        },
+      ],
+      bindings: {
+        [ProjectId.make("p1")]: {
+          tracker: IssueTrackerKind.make("shortcut"),
+          scope: "500",
+        },
+      },
+    };
+    const resolved = resolveIssueLinkTarget({
+      url: "https://app.shortcut.com/acme/story/12345/fix-login",
+      projects,
+      trackers,
+    });
+    expect(resolved?.ref).toEqual({
+      projectId: "p1",
+      tracker: "shortcut",
+      host: "app.shortcut.com",
+      scope: "acme",
+      key: "12345",
+    });
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://app.shortcut.com/other/story/12345",
+        projects,
+        trackers,
+      }),
+    ).toBeNull();
+  });
+
   it.each([
     "https://github.com.evil.example/acme/web/issues/7",
     "https://github.com/acme/web/pull/7",
@@ -173,6 +217,7 @@ describe("mayContainStandaloneIssueLink", () => {
     ["[issue](https://linear.app/acme/issue/WEB-17)", true],
     ["[issue](https://LINEAR.APP/acme/issue/WEB-17)", true],
     ["[issue](https://linear.app:443/acme/issue/WEB-17)", true],
+    ["[story](https://app.shortcut.com/acme/story/12345)", true],
     ["[issue](https://github.com/acme/web/issues/7)", false],
   ])("classifies %s as %s", (text, expected) => {
     expect(mayContainStandaloneIssueLink(text)).toBe(expected);
