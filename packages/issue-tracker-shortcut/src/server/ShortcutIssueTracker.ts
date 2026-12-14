@@ -337,9 +337,18 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
       scope: string,
     ): Effect.Effect<ShortcutApi.ShortcutWorkflow, IssueTrackerError> => {
       const trimmed = scope.trim();
-      const found = workflows.find(
-        (workflow) => String(workflow.id) === trimmed || sameText(workflow.name, trimmed),
-      );
+      const byId = workflows.find((workflow) => String(workflow.id) === trimmed);
+      if (byId !== undefined) return Effect.succeed(byId);
+      const [found, duplicate] = workflows.filter((workflow) => sameText(workflow.name, trimmed));
+      if (duplicate !== undefined) {
+        return Effect.fail(
+          ShortcutApi.fail(
+            operation,
+            "failed",
+            `Multiple Shortcut workflows match "${scope}". Use a workflow ID.`,
+          ),
+        );
+      }
       return found === undefined
         ? Effect.fail(
             ShortcutApi.fail(operation, "failed", `No Shortcut workflow matches "${scope}".`),
@@ -378,13 +387,21 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
       );
       const ids: string[] = [];
       for (const named of assignees) {
-        const match = active.find(
-          (member) =>
-            member.id === named ||
-            sameText(member.profile.mention_name, named) ||
-            sameText(member.profile.email_address, named) ||
-            sameText(member.profile.name, named),
-        );
+        const direct =
+          active.find((member) => member.id === named.trim()) ??
+          active.find((member) => sameText(member.profile.mention_name, named)) ??
+          active.find((member) => sameText(member.profile.email_address, named));
+        const [match, duplicate] =
+          direct === undefined
+            ? active.filter((member) => sameText(member.profile.name, named))
+            : [direct];
+        if (duplicate !== undefined) {
+          return yield* ShortcutApi.fail(
+            operation,
+            "failed",
+            `Multiple Shortcut members match "${named}". Use a username or email address.`,
+          );
+        }
         if (match === undefined) {
           return yield* ShortcutApi.fail(
             operation,

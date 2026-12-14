@@ -363,6 +363,51 @@ describe("ShortcutIssueTracker", () => {
     }),
   );
 
+  it.effect("prefers workflow IDs and member handles over conflicting display names", () =>
+    Effect.gen(function* () {
+      const { tracker, requests } = fakeShortcut({
+        "GET /workflows": () => [{ ...WORKFLOW_DESIGN, name: "500" }, WORKFLOW_ENG],
+        "GET /members": () => [
+          { ...MEMBER_ALICE, profile: { ...MEMBER_ALICE.profile, name: "Bob" } },
+          MEMBER_BOB,
+        ],
+        "POST /stories": () => story(99),
+      });
+      const api = yield* tracker;
+      yield* api.create!({
+        ...TARGET,
+        title: "New story",
+        body: "",
+        labels: [],
+        assignees: ["bob"],
+      });
+      expect(requests.find((r) => r.method === "POST")?.body).toMatchObject({
+        workflow_state_id: 1001,
+        owner_ids: ["mem-bob"],
+      });
+    }),
+  );
+
+  it.effect("refuses an ambiguous display name before writing a story", () =>
+    Effect.gen(function* () {
+      const { tracker, requests } = fakeShortcut({
+        "GET /workflows": () => [WORKFLOW_ENG],
+        "GET /members": () => [
+          MEMBER_ALICE,
+          { ...MEMBER_BOB, profile: { ...MEMBER_BOB.profile, name: "Alice Smith" } },
+        ],
+        "GET /stories/99": () => story(99),
+        "PUT /stories/99": () => story(99),
+      });
+      const api = yield* tracker;
+      const error = yield* Effect.flip(
+        api.update!({ ...TARGET, key: "99", assignees: ["Alice Smith"] }),
+      );
+      expect(error.detail).toContain("Alice Smith");
+      expect(requests.every((r) => r.method === "GET")).toBe(true);
+    }),
+  );
+
   it.effect("creates, comments, updates, and moves a story while guarding workflow ownership", () =>
     Effect.gen(function* () {
       const { tracker, requests } = fakeShortcut({
