@@ -622,6 +622,59 @@ describe("IssueService with a standalone tracker", () => {
     }),
   );
 
+  it.effect("resolves workspace-only story links through the account's bound workflow", () =>
+    Effect.gen(function* () {
+      const writes: string[] = [];
+      const tracker = IssueTrackerKind.make("shortcut");
+      const url = "https://app.shortcut.com/acme/story/42";
+      const api: StandaloneIssueTrackerApi = {
+        ...fakeStandaloneTracker(),
+        kind: tracker,
+        standalone: { ...fakeStandaloneTracker().standalone, tracker, host: "app.shortcut.com" },
+        workspaceScopedKeys: true,
+        parseIssueUrl: (value) => {
+          const workspace = value.pathname.split("/")[1];
+          return value.host === "app.shortcut.com" && workspace
+            ? { host: value.host, workspace, scope: workspace, key: "42" }
+            : null;
+        },
+        getIssue: ({ key }) =>
+          Effect.succeed({ ...issue(key), url, scope: key === "42" ? "500" : "600" }),
+        comment: ({ scope }) =>
+          Effect.sync(() => {
+            writes.push(scope);
+          }),
+      };
+      const service = yield* makeService({
+        projects: [project({ id: "other" }), project({ id: "web" })],
+        trackers: [api],
+        bindings: { other: { tracker, scope: "700" }, web: { tracker, scope: "500" } },
+      });
+      const ref = { projectId: "web" as ProjectId, tracker, scope: "acme", key: "42" };
+      expect(yield* service.resolveUrl(url, "other" as ProjectId)).toMatchObject({
+        projectId: "web",
+        scope: "500",
+        writable: true,
+        issue: { scope: "500", writable: true },
+      });
+      expect(yield* service.detail(ref)).toMatchObject({ scope: "500", writable: true });
+      yield* service.comment({ ...ref, body: "ok" });
+      for (const outside of [
+        { ...ref, key: "43" },
+        { ...ref, scope: "elsewhere" },
+      ]) {
+        expect((yield* service.detail(outside)).writable).toBe(false);
+        expect(yield* Effect.flip(service.comment({ ...outside, body: "no" }))).toMatchObject({
+          reason: "read-only",
+        });
+      }
+      expect(
+        yield* Effect.flip(service.resolveUrl(url.replace("acme", "elsewhere"), ref.projectId)),
+      ).toMatchObject({ reason: "not-found" });
+      expect(writes).toEqual(["500"]);
+    }),
+  );
+
   it.effect("lists a bound project's standalone scopes beside its git host and serves them", () =>
     Effect.gen(function* () {
       const listed: string[] = [];

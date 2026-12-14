@@ -338,6 +338,7 @@ describe("ShortcutIssueTracker", () => {
       const detail = yield* api.getIssue({ ...TARGET, key: "sc-42" });
 
       expect(detail.key).toBe("42");
+      expect(detail.scope).toBe("500");
       expect(detail.displayKey).toBe("sc-42");
       expect(detail.viewer).toBe("alice");
       expect(detail.states.map((s) => s.name)).toEqual(["Unstarted", "In Progress", "Completed"]);

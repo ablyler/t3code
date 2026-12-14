@@ -418,6 +418,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
       kind: ShortcutApi.KIND,
       capabilities: CAPABILITIES,
       standalone: DESCRIPTOR,
+      workspaceScopedKeys: true,
       parseIssueUrl: parseShortcutIssueUrl,
 
       probeCredential: ({ token }) =>
@@ -509,6 +510,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
         const states = workflow === undefined ? [] : inWorkflowOrder(workflow.states).map(toState);
         return {
           ...toSummary(story, statesById, membersById, comments.length),
+          scope: workflow === undefined ? undefined : String(workflow.id),
           body: story.description ?? "",
           viewer: me === null ? null : me.mention_name || me.id,
           viewerPermissions: VIEWER_PERMISSIONS,
