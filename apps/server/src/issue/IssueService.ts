@@ -40,6 +40,7 @@ import {
   type IssueTrackerSummary,
   type IssueTrackerProjectBinding,
   issueTrackerBindingScopes,
+  normalizeIssueKey,
   type IssueUpdateInput,
   type OrchestrationProjectShell,
   type ProjectId,
@@ -92,7 +93,7 @@ function detailCacheKey(project: SupportedProject, key: string): string {
     project.host,
     project.accountId ?? "",
     project.workspaceScopedKeys ? "" : project.scope,
-    key,
+    normalizeIssueKey(project.tracker, key),
   ]
     .map((part) => part.toLowerCase())
     .join(" ");
@@ -459,11 +460,6 @@ const make = Effect.gen(function* () {
           const host = ref.host?.trim().toLowerCase();
           const onTracker = supported.filter((candidate) => candidate.tracker === ref.tracker);
           const api = yield* registry.get(ref.tracker);
-          if (onTracker.length === 0 && api !== null && isStandaloneIssueTracker(api)) {
-            const unbound = yield* requireStandaloneProject(ref, api);
-            if (refresh && key !== undefined) yield* invalidateDetail(unbound, key);
-            return unbound;
-          }
           const onHost = onTracker.filter(
             (candidate) => host === undefined || candidate.host === host,
           );
@@ -471,27 +467,37 @@ const make = Effect.gen(function* () {
           const own = onHost.find(
             (candidate) => candidate.scope.toLowerCase() === scope.toLowerCase(),
           );
-          const served = own ?? onHost[0];
+          const unbound =
+            onTracker.length === 0 && api !== null && isStandaloneIssueTracker(api)
+              ? yield* requireStandaloneProject(ref, api)
+              : undefined;
+          const served = own ?? onHost[0] ?? unbound;
           if (served === undefined) {
             return yield* new IssueUnavailableError({ reason: "tracker-unsupported" });
           }
-          if (refresh && key !== undefined) yield* invalidateDetail({ ...served, scope }, key);
+          const requested = { ...served, scope };
+          if (refresh && key !== undefined) yield* invalidateDetail(requested, key);
           if (
-            own === undefined &&
             key !== undefined &&
             api !== null &&
             isStandaloneIssueTracker(api) &&
             api.workspaceScopedKeys
           ) {
-            const issue = yield* readDetail({ ...served, scope }, key);
+            const issue = yield* readDetail(requested, key);
             const url = parseUrl(issue.url);
             const canonical = url === null ? null : api.parseIssueUrl(url);
-            if (canonical?.workspace === scope && issue.scope !== undefined) {
+            if (
+              issue.scope !== undefined &&
+              (scope === issue.scope || canonical?.workspace === scope)
+            ) {
               const binding = onHost.find((candidate) => candidate.scope === issue.scope);
-              if (binding !== undefined) return { ...binding, writable: true };
+              if (binding !== undefined || unbound !== undefined) {
+                return { ...served, scope: issue.scope, writable: true };
+              }
             }
+            return { ...requested, writable: false };
           }
-          return { ...served, scope, writable: own !== undefined };
+          return { ...requested, writable: own !== undefined || unbound !== undefined };
         }),
       ),
     );
@@ -929,6 +935,12 @@ const make = Effect.gen(function* () {
         detail: `This project does not track ${select?.scope?.trim()}. Use one of: ${[...new Set(supported.map((candidate) => candidate.scope))].join(", ")}.`,
       });
     }
+    if (own.workspaceScopedKeys && select?.key && named === undefined) {
+      const issue = yield* readDetail(own, normalizeIssueKey(own.tracker, select.key));
+      if (issue.scope !== undefined) {
+        return { projectId, tracker: own.tracker, host: own.host, scope: issue.scope };
+      }
+    }
     return { projectId, tracker: own.tracker, host: own.host, scope: own.scope };
   });
 
@@ -949,6 +961,18 @@ const make = Effect.gen(function* () {
       }),
     );
   };
+
+  const readUrlIssue = (project: SupportedProject, scope: string, key: string) =>
+    project.workspaceScopedKeys
+      ? readDetail({ ...project, scope }, key)
+      : project.api
+          .getIssue({
+            cwd: project.project.workspaceRoot,
+            host: project.host,
+            scope,
+            key,
+          })
+          .pipe(Effect.mapError(toIssueError("resolveUrl")));
 
   const resolveUrl: IssueService["Service"]["resolveUrl"] = Effect.fn("IssueService.resolveUrl")(
     function* (url, preferredProjectId) {
@@ -1036,14 +1060,7 @@ const make = Effect.gen(function* () {
           { projectId: preferredProjectId, tracker, scope: link.scope },
           standalone.api,
         );
-        const issue = yield* served.api
-          .getIssue({
-            cwd: served.project.workspaceRoot,
-            host: served.host,
-            scope: link.scope,
-            key: link.key,
-          })
-          .pipe(Effect.mapError(toIssueError("resolveUrl")));
+        const issue = yield* readUrlIssue(served, link.scope, link.key);
         const canonicalUrl = parseUrl(issue.url);
         const canonical = canonicalUrl === null ? null : standalone.api.parseIssueUrl(canonicalUrl);
         if (canonical === null || canonical.workspace !== standalone.link.workspace) {
@@ -1053,28 +1070,25 @@ const make = Effect.gen(function* () {
             detail: "This issue URL does not belong to the connected workspace.",
           });
         }
+        const resolved = served.workspaceScopedKeys
+          ? { ...served, scope: issue.scope ?? served.scope, writable: issue.scope !== undefined }
+          : served;
         return {
-          projectId: served.project.id,
-          tracker: served.tracker,
-          host: served.host,
-          scope: served.scope,
+          projectId: resolved.project.id,
+          tracker: resolved.tracker,
+          host: resolved.host,
+          scope: resolved.scope,
           key: link.key,
-          writable: served.writable,
-          issue: toDetail(served, issue),
+          writable: resolved.writable,
+          issue: toDetail(resolved, issue),
         };
       }
       let failure: IssueError | null = null;
       for (const accountId of accounts) {
-        const found = serve(onTracker.filter((project) => project.accountId === accountId));
+        const candidates = onTracker.filter((project) => project.accountId === accountId);
+        const found = serve(candidates);
         if (found === null) continue;
-        const read = yield* found.lender.api
-          .getIssue({
-            cwd: found.lender.project.workspaceRoot,
-            host: found.lender.host,
-            scope: link.scope,
-            key: link.key,
-          })
-          .pipe(Effect.mapError(toIssueError("resolveUrl")), Effect.result);
+        const read = yield* Effect.result(readUrlIssue(found.lender, link.scope, link.key));
         if (read._tag === "Failure") {
           // Another workspace's account not having the key is a miss, not why the link failed.
           if (failure === null || isNotFound(failure)) failure = read.failure;
@@ -1085,12 +1099,16 @@ const make = Effect.gen(function* () {
         if (canonical !== null && canonical.workspace === standalone.link.workspace) {
           const match =
             standalone.api.workspaceScopedKeys && read.success.scope !== undefined
-              ? (serve(
-                  onTracker.filter((project) => project.accountId === accountId),
-                  read.success.scope,
-                ) ?? found)
+              ? (serve(candidates, read.success.scope) ?? found)
               : found;
-          return { ...match.resolved, issue: toDetail(match.served, read.success) };
+          const writable =
+            match.resolved.writable &&
+            (!standalone.api.workspaceScopedKeys || read.success.scope !== undefined);
+          return {
+            ...match.resolved,
+            writable,
+            issue: toDetail({ ...match.served, writable }, read.success),
+          };
         }
       }
       return yield* (

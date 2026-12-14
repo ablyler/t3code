@@ -1,6 +1,7 @@
 import {
   IssueLinkedThreadsResult,
   IssueOperationError,
+  normalizeIssueKey,
   threadIssueKeysEqual,
   type ThreadIssueKey,
 } from "@t3tools/contracts";
@@ -15,6 +16,11 @@ const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult)
 export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
   function* (key: ThreadIssueKey) {
     const sql = yield* SqlClient.SqlClient;
+    const canonical = normalizeIssueKey(key.tracker, key.key);
+    const matches =
+      key.tracker === "shortcut"
+        ? sql`lower(json_extract(link.value, '$.key')) IN (${canonical}, ${"sc-" + canonical})`
+        : sql`json_extract(link.value, '$.key') = ${canonical}`;
     // The CASE stops SQLite hoisting the side-chat check out of the link loop,
     // where it would re-parse every thread's payload, not just matching ones.
     const rows = yield* sql<{
@@ -40,7 +46,7 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
       FROM orchestration_v2_projection_threads AS t
       JOIN json_each(t.payload_json, '$.issues') AS link
       WHERE t.deleted_at IS NULL
-        AND CASE WHEN json_extract(link.value, '$.key') = ${key.key.trim()}
+        AND CASE WHEN ${matches}
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           ELSE 0
         END

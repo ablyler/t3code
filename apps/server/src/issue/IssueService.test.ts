@@ -627,6 +627,7 @@ describe("IssueService with a standalone tracker", () => {
       const writes: string[] = [];
       const tracker = IssueTrackerKind.make("shortcut");
       const url = "https://app.shortcut.com/acme/story/42";
+      const reads: string[] = [];
       const api: StandaloneIssueTrackerApi = {
         ...fakeStandaloneTracker(),
         kind: tracker,
@@ -639,7 +640,10 @@ describe("IssueService with a standalone tracker", () => {
             : null;
         },
         getIssue: ({ key }) =>
-          Effect.succeed({ ...issue(key), url, scope: key === "42" ? "500" : "600" }),
+          Effect.sync(() => {
+            reads.push(key);
+            return { ...issue(key), url, scope: key === "42" ? "500" : "600" };
+          }),
         comment: ({ scope }) =>
           Effect.sync(() => {
             writes.push(scope);
@@ -658,9 +662,14 @@ describe("IssueService with a standalone tracker", () => {
         issue: { scope: "500", writable: true },
       });
       expect(yield* service.detail(ref)).toMatchObject({ scope: "500", writable: true });
+      expect((yield* service.detail({ ...ref, key: "SC-42", scope: "500" })).writable).toBe(true);
+      expect(reads).toEqual(["42"]);
       yield* service.comment({ ...ref, body: "ok" });
+      yield* service.detail({ ...ref, key: "42", scope: "500" });
+      expect(reads).toHaveLength(2);
       for (const outside of [
         { ...ref, key: "43" },
+        { ...ref, key: "43", scope: "500" },
         { ...ref, scope: "elsewhere" },
       ]) {
         expect((yield* service.detail(outside)).writable).toBe(false);
@@ -671,7 +680,25 @@ describe("IssueService with a standalone tracker", () => {
       expect(
         yield* Effect.flip(service.resolveUrl(url.replace("acme", "elsewhere"), ref.projectId)),
       ).toMatchObject({ reason: "not-found" });
-      expect(writes).toEqual(["500"]);
+      const unbound = yield* makeService({ projects: [project({ id: "web" })], trackers: [api] });
+      const resolved = yield* unbound.resolveUrl(url, ref.projectId);
+      expect(resolved).toMatchObject({
+        scope: "500",
+        writable: true,
+        issue: { scope: "500", writable: true },
+      });
+      yield* unbound.comment({ ...resolved, body: "by URL" });
+      yield* unbound.comment({ ...ref, body: "by workspace" });
+      expect(
+        yield* Effect.flip(unbound.comment({ ...ref, scope: "elsewhere", body: "no" })),
+      ).toMatchObject({ reason: "read-only" });
+      expect(writes).toEqual(["500", "500", "500"]);
+      const multi = yield* makeService({
+        projects: [project({ id: "web" })],
+        trackers: [api],
+        bindings: { web: { tracker, scope: "700", additionalScopes: ["500"] } },
+      });
+      expect((yield* multi.projectScope(ref.projectId, { key: "sc-42" })).scope).toBe("500");
     }),
   );
 
