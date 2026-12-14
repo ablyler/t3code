@@ -22,7 +22,6 @@ import {
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Clock from "effect/Clock";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -39,6 +38,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { loadIssueAccess } from "./McpIssueAccess.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
@@ -625,15 +625,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const environmentId = yield* environment.getEnvironmentId;
-    const issueSession = yield* Config.String("T3CODE_MCP_ISSUES_SESSION_ID").pipe(
-      Config.withDefault(""),
-      Effect.orElseSucceed(() => ""),
-    );
-    // The client supplies its label. Only an independently approved full-access grant qualifies.
-    const fullAccessIssueClient = yield* Config.String("T3CODE_MCP_ISSUES_FULL_ACCESS_CLIENT").pipe(
-      Config.withDefault(""),
-      Effect.orElseSucceed(() => ""),
-    );
+    const canAccessIssues = yield* loadIssueAccess;
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Outside MCP clients get app.t3.codes thread links", { cause }).pipe(
@@ -663,13 +655,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   "orchestration",
                   "worktree",
                   "pull-requests",
-                  ...(!client.peerLink &&
-                  ((issueSession !== "" && client.sessionId === issueSession) ||
-                    (client.access === "full-access" &&
-                      fullAccessIssueClient !== "" &&
-                      client.label === fullAccessIssueClient))
-                    ? (["issues"] as const)
-                    : []),
+                  ...(canAccessIssues(client) ? (["issues"] as const) : []),
                 ]),
                 issuedAt,
               }),
