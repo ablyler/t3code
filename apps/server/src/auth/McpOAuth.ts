@@ -629,6 +629,11 @@ export const layerMcpClientAuthenticator = Layer.effect(
       Config.withDefault(""),
       Effect.orElseSucceed(() => ""),
     );
+    // The client supplies its label. Only an independently approved full-access grant qualifies.
+    const fullAccessIssueClient = yield* Config.String("T3CODE_MCP_ISSUES_FULL_ACCESS_CLIENT").pipe(
+      Config.withDefault(""),
+      Effect.orElseSucceed(() => ""),
+    );
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Outside MCP clients get app.t3.codes thread links", { cause }).pipe(
@@ -658,7 +663,11 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   "orchestration",
                   "worktree",
                   "pull-requests",
-                  ...(!client.peerLink && issueSession !== "" && client.sessionId === issueSession
+                  ...(!client.peerLink &&
+                  ((issueSession !== "" && client.sessionId === issueSession) ||
+                    (client.access === "full-access" &&
+                      fullAccessIssueClient !== "" &&
+                      client.label === fullAccessIssueClient))
                     ? (["issues"] as const)
                     : []),
                 ]),

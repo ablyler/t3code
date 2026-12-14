@@ -349,6 +349,65 @@ it.effect("registers loopback and https clients and never redirects for an unver
   ),
 );
 
+it.live(
+  "only grants issues to the pinned session or approved full-access client across logins",
+  () =>
+    withRoutes((_handler, auth) =>
+      Effect.gen(function* () {
+        const hasIssues = (token: string, env: Record<string, string>) =>
+          McpHttpServer.McpClientAuthenticator.pipe(
+            Effect.flatMap((authenticator) =>
+              authenticator.authenticate(
+                HttpServerRequest.fromWeb(
+                  at("/mcp", { headers: { authorization: `Bearer ${token}` } }),
+                ),
+              ),
+            ),
+            Effect.map((scope) => scope?.capabilities.has("issues")),
+            Effect.provide(
+              McpOAuth.layerMcpClientAuthenticator.pipe(
+                Layer.provide(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+                Layer.provide(
+                  Layer.mock(ServerEnvironment.ServerEnvironment)({
+                    getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-mcp-test")),
+                  }),
+                ),
+                Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+              ),
+            ),
+          );
+        const login = (access: EnvironmentAuth.McpClientSession["access"], peerLink = false) =>
+          auth.issueMcpClientSession({
+            label: "Codex",
+            access,
+            peerLink,
+            client: { deviceType: "bot" },
+          });
+        const first = yield* login("full-access");
+        const next = yield* login("full-access");
+        const pinned = { T3CODE_MCP_ISSUES_SESSION_ID: first.sessionId };
+        const automatic = { T3CODE_MCP_ISSUES_FULL_ACCESS_CLIENT: "Codex" };
+        expect(yield* hasIssues(first.token, {})).toBe(false);
+        expect(yield* hasIssues(first.token, pinned)).toBe(true);
+        expect(yield* hasIssues(next.token, pinned)).toBe(false);
+        expect(yield* hasIssues(first.token, automatic)).toBe(true);
+        expect(yield* hasIssues(next.token, automatic)).toBe(true);
+        expect(
+          yield* hasIssues(next.token, { T3CODE_MCP_ISSUES_FULL_ACCESS_CLIENT: "Other" }),
+        ).toBe(false);
+        for (const mode of [
+          "read-only",
+          "approval-required",
+          "auto-accept-edits",
+          "auto",
+        ] as const) {
+          expect(yield* hasIssues((yield* login(mode)).token, automatic)).toBe(false);
+        }
+        expect(yield* hasIssues((yield* login("full-access", true)).token, automatic)).toBe(false);
+      }),
+    ),
+);
+
 it.live("signs in with a pairing code and issues a token only /mcp accepts", () =>
   withRoutes((handler, auth) =>
     Effect.gen(function* () {
@@ -407,34 +466,6 @@ it.live("signs in with a pairing code and issues a token only /mcp accepts", () 
           ),
         );
         expect(client).toMatchObject({ label: "Claude Code", access: "auto" });
-      }
-
-      const request = HttpServerRequest.fromWeb(
-        at("/mcp", { headers: { authorization: `Bearer ${token.access_token}` } }),
-      );
-      const issueClient = yield* auth.authenticateMcpClient(request);
-      for (const id of [undefined, "another-session", issueClient.sessionId]) {
-        const scope = yield* McpHttpServer.McpClientAuthenticator.pipe(
-          Effect.flatMap((authenticator) => authenticator.authenticate(request)),
-          Effect.provide(
-            McpOAuth.layerMcpClientAuthenticator.pipe(
-              Layer.provide(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
-              Layer.provide(
-                Layer.mock(ServerEnvironment.ServerEnvironment)({
-                  getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-mcp-test")),
-                }),
-              ),
-              Layer.provide(
-                ConfigProvider.layer(
-                  ConfigProvider.fromEnv({
-                    env: id === undefined ? {} : { T3CODE_MCP_ISSUES_SESSION_ID: id },
-                  }),
-                ),
-              ),
-            ),
-          ),
-        );
-        expect(scope?.capabilities.has("issues")).toBe(id === issueClient.sessionId);
       }
 
       const session = yield* handler(
