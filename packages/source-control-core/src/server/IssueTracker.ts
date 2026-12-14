@@ -74,7 +74,9 @@ export interface IssueTarget extends IssueScopeTarget {
 
 /** An issue as the tracker sees it, before the service attaches project context. */
 export type TrackerIssueSummary = Omit<IssueSummary, "tracker" | "host" | "scope">;
-export type TrackerIssueLink = Pick<TrackerIssueSummary, "title" | "url" | "displayKey">;
+export type TrackerIssueLink = Pick<TrackerIssueSummary, "title" | "url" | "displayKey"> & {
+  readonly scope?: string | undefined;
+};
 
 export interface TrackerIssuePage {
   readonly items: ReadonlyArray<TrackerIssueSummary>;

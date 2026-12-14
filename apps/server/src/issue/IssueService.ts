@@ -64,6 +64,8 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
+import { matchThreadIssue } from "./threadIssueHints.ts";
+
 const DEFAULT_LIST_LIMIT = 50;
 const SCOPE_CONCURRENCY = 4;
 // Every client polls linked issues; one shared read per window keeps them off the tracker's quota.
@@ -211,6 +213,13 @@ export class IssueService extends Context.Service<
       input: IssueSummariesInput,
     ) => Effect.Effect<ReadonlyArray<IssueSummary>, IssueError>;
     readonly detail: (input: IssueDetailInput) => Effect.Effect<IssueDetail, IssueError>;
+    readonly inferThreadIssue: (
+      projectId: ProjectId,
+      hints: ReadonlySet<string>,
+    ) => Effect.Effect<
+      (TrackerIssueLink & { ref: IssueRef & { host: string } }) | null,
+      IssueError
+    >;
     readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
     readonly comments: (
       input: IssueCommentsPageInput,
@@ -726,6 +735,44 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const inferThreadIssue: IssueService["Service"]["inferThreadIssue"] = Effect.fn(
+    "IssueService.inferThreadIssue",
+  )(function* (projectId, hints) {
+    const { supported } = yield* listProjects({ projectId });
+    const match = matchThreadIssue(
+      hints,
+      supported.map((project) => ({
+        ...project,
+        standalone: registry.standaloneKinds.includes(project.tracker),
+      })),
+    );
+    if (!match) return null;
+    const { binding, key } = match;
+    const { tracker, host, api } = binding;
+    const read = api.getIssueLink ?? api.getIssue;
+    const issue = yield* read({
+      cwd: binding.project.workspaceRoot,
+      host,
+      scope: binding.scope,
+      key,
+    }).pipe(Effect.mapError(toIssueError("link")));
+    const scope = binding.workspaceScopedKeys ? issue.scope : binding.scope;
+    if (
+      !scope ||
+      !supported.some(
+        (candidate) =>
+          candidate.tracker === tracker && candidate.host === host && candidate.scope === scope,
+      )
+    )
+      return null;
+    return {
+      ref: { projectId, tracker, host, scope, key },
+      title: issue.title,
+      url: issue.url,
+      displayKey: issue.displayKey,
+    };
+  });
+
   const linkMetadata: IssueService["Service"]["linkMetadata"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project) => {
@@ -1126,6 +1173,7 @@ const make = Effect.gen(function* () {
     list,
     summaries,
     detail: traced("detail", detail),
+    inferThreadIssue,
     linkMetadata: traced("linkMetadata", linkMetadata),
     comments: traced("comments", comments),
     templates: traced("templates", templates),

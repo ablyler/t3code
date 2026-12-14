@@ -524,7 +524,11 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
       getIssueLink: Effect.fn("ShortcutIssueTracker.getIssueLink")(function* (input) {
         const id = yield* requireStoryId("getIssueLink", input.key);
         const story = yield* shortcut.getStory(id);
+        const workflowId =
+          story.workflow_id ??
+          (yield* shortcut.workflows()).find((workflow) => belongsToWorkflow(story, workflow))?.id;
         return {
+          scope: workflowId == null ? undefined : String(workflowId),
           title: story.name,
           url: story.app_url,
           displayKey: displayKeyOf(story.id),

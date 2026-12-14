@@ -24,6 +24,7 @@ import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import { threadIssueHints } from "./threadIssueHints.ts";
 import * as IssueService from "./IssueService.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
@@ -698,6 +699,21 @@ describe("IssueService with a standalone tracker", () => {
         trackers: [api],
         bindings: { web: { tracker, scope: "700", additionalScopes: ["500"] } },
       });
+      expect(
+        yield* multi.inferThreadIssue(
+          ref.projectId,
+          threadIssueHints("SC-42: fix", "bug/sc-42-fix"),
+        ),
+      ).toMatchObject({
+        ref: { tracker, key: "42", scope: "500" },
+        url,
+      });
+      expect(
+        yield* multi.inferThreadIssue(ref.projectId, threadIssueHints("SC-43", null)),
+      ).toBeNull();
+      expect(
+        yield* multi.inferThreadIssue(ref.projectId, threadIssueHints("SC-42", "bug/sc-43")),
+      ).toBeNull();
       expect((yield* multi.projectScope(ref.projectId, { key: "sc-42" })).scope).toBe("500");
     }),
   );
@@ -784,6 +800,22 @@ describe("IssueService with a standalone tracker", () => {
       expect(yield* bound.detail({ ...linearRef, scope: "QA", key: "QA-1" })).toMatchObject({
         writable: false,
       });
+      const infer = (title: string, branch: string | null = null) =>
+        bound.inferThreadIssue("web" as ProjectId, threadIssueHints(title, branch));
+      expect(yield* infer("Fix", "fix/ops-12-crash")).toMatchObject({
+        ref: { tracker: LINEAR, scope: "OPS", key: "OPS-12" },
+      });
+      expect(yield* infer("Fix #42")).toMatchObject({
+        ref: { tracker: GITHUB, scope: "acme/web", key: "42" },
+      });
+      expect(yield* infer("GH-42", "fix/issue-42")).toMatchObject({
+        ref: { tracker: GITHUB, key: "42" },
+      });
+      expect(yield* infer("ENG-7", "fix/ops-12")).toBeNull();
+      expect(yield* infer("ENG-7 and #42")).toBeNull();
+      expect(yield* infer("Review PR #42")).toBeNull();
+      expect(yield* infer("other/repo#42")).toBeNull();
+      expect(yield* infer("QA-7")).toBeNull();
       expect((yield* bound.projectScope("web" as ProjectId)).scope).toBe("ENG");
       expect((yield* bound.projectScope("web" as ProjectId, { key: "ops-12" })).scope).toBe("OPS");
       expect(yield* bound.projectScope("web" as ProjectId, { scope: "ACME/Web" })).toMatchObject({
