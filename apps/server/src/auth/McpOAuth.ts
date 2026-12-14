@@ -22,6 +22,7 @@ import {
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -624,6 +625,10 @@ export const layerMcpClientAuthenticator = Layer.effect(
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const environmentId = yield* environment.getEnvironmentId;
+    const issueSession = yield* Config.String("T3CODE_MCP_ISSUES_SESSION_ID").pipe(
+      Config.withDefault(""),
+      Effect.orElseSucceed(() => ""),
+    );
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Outside MCP clients get app.t3.codes thread links", { cause }).pipe(
@@ -653,6 +658,9 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   "orchestration",
                   "worktree",
                   "pull-requests",
+                  ...(!client.peerLink && issueSession !== "" && client.sessionId === issueSession
+                    ? (["issues"] as const)
+                    : []),
                 ]),
                 issuedAt,
               }),

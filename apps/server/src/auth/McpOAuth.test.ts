@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthStandardClientScopes,
+  EnvironmentId,
   type AuthCreatePairingCredentialInput,
   type EnvironmentCloudLinkStateResult,
   EnvironmentHttpApi,
@@ -9,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -24,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as CloudLink from "../cloud/CloudLink.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -404,6 +407,34 @@ it.live("signs in with a pairing code and issues a token only /mcp accepts", () 
           ),
         );
         expect(client).toMatchObject({ label: "Claude Code", access: "auto" });
+      }
+
+      const request = HttpServerRequest.fromWeb(
+        at("/mcp", { headers: { authorization: `Bearer ${token.access_token}` } }),
+      );
+      const issueClient = yield* auth.authenticateMcpClient(request);
+      for (const id of [undefined, "another-session", issueClient.sessionId]) {
+        const scope = yield* McpHttpServer.McpClientAuthenticator.pipe(
+          Effect.flatMap((authenticator) => authenticator.authenticate(request)),
+          Effect.provide(
+            McpOAuth.layerMcpClientAuthenticator.pipe(
+              Layer.provide(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+              Layer.provide(
+                Layer.mock(ServerEnvironment.ServerEnvironment)({
+                  getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-mcp-test")),
+                }),
+              ),
+              Layer.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromEnv({
+                    env: id === undefined ? {} : { T3CODE_MCP_ISSUES_SESSION_ID: id },
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(scope?.capabilities.has("issues")).toBe(id === issueClient.sessionId);
       }
 
       const session = yield* handler(
