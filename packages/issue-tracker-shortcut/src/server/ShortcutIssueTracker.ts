@@ -116,7 +116,7 @@ function toSummary(
   story: ShortcutApi.ShortcutStory,
   statesById: ReadonlyMap<number, ShortcutApi.ShortcutWorkflowState>,
   membersById: ReadonlyMap<string, ShortcutApi.ShortcutMember>,
-  commentCount = 0,
+  commentCount = story.comment_ids?.length ?? 0,
 ): TrackerIssueSummary {
   const state = toState(statesById.get(story.workflow_state_id));
   const assignees = (story.owner_ids ?? []).flatMap((id) => {
@@ -313,7 +313,9 @@ function belongsToWorkflow(
   return workflow.states.some((state) => state.id === story.workflow_state_id);
 }
 
-const MAX_FILTER_PAGES = 5;
+function storyTime(story: ShortcutApi.ShortcutStory, sort: "created" | "updated") {
+  return Date.parse(sort === "created" ? story.created_at : (story.updated_at ?? story.created_at));
+}
 
 export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.ShortcutApi> =
   Effect.gen(function* () {
@@ -435,9 +437,13 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
       getViewer: () => shortcut.member().pipe(Effect.map((me) => me.mention_name || me.id)),
 
       listIssues: Effect.fn("ShortcutIssueTracker.listIssues")(function* (input) {
-        const [workflows, members] = yield* Effect.all([shortcut.workflows(), shortcut.members()], {
-          concurrency: 2,
-        });
+        const refresh = input.refresh === true && input.cursor === undefined;
+        const [workflows, members] = yield* Effect.all(
+          [shortcut.workflows(undefined, refresh), shortcut.members(refresh)],
+          {
+            concurrency: 2,
+          },
+        );
         const workflow = yield* findWorkflow("listIssues", workflows, input.scope);
         const queryParts: string[] = [
           "!is:archived",
@@ -453,37 +459,31 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
         }
         if (input.query !== undefined) {
           const trimmed = input.query.trim();
-          const scRef = /^sc-([1-9]\d*)$/iu.exec(trimmed);
+          const scRef = /^(?:sc-|#)?([1-9]\d*)$/iu.exec(trimmed);
           queryParts.push(scRef !== null ? `id:${scRef[1]}` : trimmed);
         }
         const query = queryParts.join(" ");
-        const pageSize = Math.min(250, Math.max(1, input.limit));
-        // Shortcut's search endpoint has no `workflow:` operator, so multi-workflow workspaces
-        // filter by workflow id and advance past empty slices when needed.
-        const matched: ShortcutApi.ShortcutStory[] = [];
-        let cursor = input.cursor;
-        let nextCursor: string | null = null;
-        for (let attempt = 0; attempt < MAX_FILTER_PAGES; attempt += 1) {
-          const page = yield* shortcut.searchStories({ query, pageSize, next: cursor });
-          nextCursor = page.next;
-          for (const story of page.data) {
-            if (belongsToWorkflow(story, workflow)) matched.push(story);
-          }
-          if (matched.length > 0 || nextCursor === null || workflows.length <= 1) break;
-          cursor = nextCursor;
-        }
+        const stories = yield* shortcut.searchStories(query, refresh);
+        const cursor = input.cursor?.match(/^(\d+):(\d+)$/u);
+        const before = cursor ? Number(cursor[1]) : Infinity;
+        const lastId = cursor ? Number(cursor[2]) : Infinity;
+        const matched = stories
+          .filter((story) => {
+            if (!belongsToWorkflow(story, workflow)) return false;
+            const time = storyTime(story, input.sort);
+            return time < before || (time === before && story.id < lastId);
+          })
+          .toSorted((a, b) => storyTime(b, input.sort) - storyTime(a, input.sort) || b.id - a.id);
+        const slice = matched.slice(0, input.limit);
+        const last = slice.at(-1);
         const { statesById } = buildStatesMap(workflows);
         const membersById = new Map(members.map((member) => [member.id, member]));
-        const items = matched
-          .map((story) => toSummary(story, statesById, membersById))
-          .toSorted((a, b) =>
-            input.sort === "created"
-              ? b.createdAt.localeCompare(a.createdAt)
-              : b.updatedAt.localeCompare(a.updatedAt),
-          );
         return {
-          items,
-          nextCursor,
+          items: slice.map((story) => toSummary(story, statesById, membersById)),
+          nextCursor:
+            last && matched.length > slice.length
+              ? `${storyTime(last, input.sort)}:${last.id}`
+              : null,
         };
       }),
 
@@ -503,10 +503,9 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
         const membersById = new Map(members.map((member) => [member.id, member]));
         const comments = toComments(story.comments ?? [], membersById);
         const workflow =
-          (story.workflow_id != null ? workflowsById.get(story.workflow_id) : undefined) ??
-          workflows.find((candidate) =>
-            candidate.states.some((state) => state.id === story.workflow_state_id),
-          );
+          story.workflow_id != null
+            ? workflowsById.get(story.workflow_id)
+            : workflows.find((candidate) => belongsToWorkflow(story, candidate));
         const states = workflow === undefined ? [] : inWorkflowOrder(workflow.states).map(toState);
         return {
           ...toSummary(story, statesById, membersById, comments.length),

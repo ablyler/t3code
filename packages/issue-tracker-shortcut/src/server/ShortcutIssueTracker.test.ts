@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as Option from "effect/Option";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import type {
@@ -229,22 +230,25 @@ describe("ShortcutIssueTracker", () => {
         const { tracker, requests } = fakeShortcut({
           "GET /workflows": () => [WORKFLOW_ENG, WORKFLOW_DESIGN],
           "GET /members": () => [MEMBER_ALICE, MEMBER_BOB],
-          "GET /search/stories": () => ({
-            data: [
-              story(101, { updated_at: "2026-07-02T10:00:00Z" }),
-              story(102, {
-                workflow_state_id: 1003,
-                completed: true,
-                completed_at: "2026-07-03T12:00:00Z",
-                updated_at: "2026-07-03T12:00:00Z",
-              }),
-              story(103, {
-                workflow_id: 600,
-                workflow_state_id: 2001,
-              }),
-            ],
-            next: "/api/v3/search/stories?page_size=20&next=cursor_2",
-          }),
+          "GET /search/stories": ({ query }) =>
+            query.has("next")
+              ? { data: [], next: null }
+              : {
+                  data: [
+                    story(101, { updated_at: "2026-07-02T10:00:00Z" }),
+                    story(102, {
+                      workflow_state_id: 1003,
+                      completed: true,
+                      completed_at: "2026-07-03T12:00:00Z",
+                      updated_at: "2026-07-03T12:00:00Z",
+                    }),
+                    story(103, {
+                      workflow_id: 600,
+                      workflow_state_id: 2001,
+                    }),
+                  ],
+                  next: "/api/v3/search/stories?page_size=20&next=cursor_2",
+                },
         });
         const api = yield* tracker;
         const page = yield* api.listIssues({
@@ -263,8 +267,9 @@ describe("ShortcutIssueTracker", () => {
         expect(searchReq?.query.get("query")).toBe(
           '!is:archived !is:done owner:alice owner:bob label:"high priority" id:101',
         );
-        expect(searchReq?.query.get("page_size")).toBe("20");
-        expect(page.nextCursor).toBe("cursor_2");
+        expect(searchReq?.query.get("page_size")).toBe("250");
+        expect(searchReq?.query.get("detail")).toBe("slim");
+        expect(page.nextCursor).toBeNull();
         expect(page.items.map((item) => item.displayKey)).toEqual(["sc-102", "sc-101"]);
         expect(page.items[0]?.state).toEqual({
           category: "closed",
@@ -274,6 +279,85 @@ describe("ShortcutIssueTracker", () => {
         expect(page.items[1]?.author?.login).toBe("alice");
         expect(page.items[1]?.assignees[0]?.login).toBe("bob");
       }),
+  );
+
+  it.effect("orders workflow matches across pages and resumes ties without repeating stories", () =>
+    Effect.gen(function* () {
+      const token = { ...STORED };
+      const { tracker, requests } = fakeShortcut(
+        {
+          "GET /workflows": () => [WORKFLOW_ENG, WORKFLOW_DESIGN],
+          "GET /members": () => [MEMBER_ALICE],
+          "GET /search/stories": ({ query, token }) =>
+            query.has("next")
+              ? {
+                  data: [
+                    story(11),
+                    story(12, { comment_ids: [1, 2] }),
+                    story(13, { workflow_id: 600 }),
+                  ],
+                  next: null,
+                }
+              : {
+                  data: [
+                    story(10, { created_at: "2026-07-03T00:00:00Z" }),
+                    story(11),
+                    story(token === STORED.token ? 9 : 99, { workflow_id: 600 }),
+                  ],
+                  next: "/api/v3/search/stories?next=page2",
+                },
+        },
+        token,
+      );
+      const api = yield* tracker;
+      const input = {
+        ...TARGET,
+        state: "all",
+        involvement: "all",
+        sort: "updated",
+        limit: 2,
+      } as const;
+      const first = yield* api.listIssues(input);
+      expect(first.items.map((item) => item.key)).toEqual(["12", "11"]);
+      expect(first.items[0]?.commentCount).toBe(2);
+      const second = yield* api.listIssues({ ...input, cursor: first.nextCursor! });
+      expect(second.items.map((item) => item.key)).toEqual(["10"]);
+      expect(second.nextCursor).toBeNull();
+      const created = yield* api.listIssues({ ...input, sort: "created" });
+      expect(created.items.map((item) => item.key)).toEqual(["10", "12"]);
+      expect(requests.map((r) => r.path).sort()).toEqual([
+        "/members",
+        "/search/stories",
+        "/search/stories",
+        "/workflows",
+      ]);
+      token.token = "different";
+      const other = yield* api.listIssues({ ...input, scope: "600" });
+      expect(other.items.map((item) => item.key)).toEqual(["99", "13"]);
+      expect(requests.filter((r) => r.token === "different")).toHaveLength(4);
+      yield* api.listIssues({ ...input, refresh: true });
+      expect(requests.filter((r) => r.path === "/search/stories")).toHaveLength(6);
+      expect(requests.filter((r) => r.path === "/members")).toHaveLength(3);
+    }),
+  );
+
+  it.effect("shares metadata reads, retries failures and expires cached viewer data", () =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const { tracker } = fakeShortcut({
+        "GET /member": () =>
+          ++attempts === 1
+            ? new Response(null, { status: 401 })
+            : { id: "1", mention_name: "alice" },
+      });
+      const api = yield* tracker;
+      yield* Effect.flip(api.getViewer(TARGET));
+      yield* Effect.all([api.getViewer(TARGET), api.getViewer(TARGET)], { concurrency: 2 });
+      expect(attempts).toBe(2);
+      yield* TestClock.adjust("61 seconds");
+      yield* api.getViewer(TARGET);
+      expect(attempts).toBe(3);
+    }),
   );
 
   it.effect("reads story detail with states, comments, history events, and linked PRs", () =>

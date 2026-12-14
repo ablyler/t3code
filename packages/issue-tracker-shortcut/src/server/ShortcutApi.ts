@@ -2,10 +2,15 @@
  * Shortcut's REST API (v3), signed with the API token saved in Settings via the `Shortcut-Token`
  * header. Shortcut writes its refusals for people, so they pass through.
  */
+import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
+import * as Exit from "effect/Exit";
+import * as Redacted from "effect/Redacted";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -119,6 +124,7 @@ const Story = Schema.Struct({
   completed: Schema.optional(Schema.Boolean),
   archived: Schema.optional(Schema.Boolean),
   comments: Schema.optional(Schema.Array(Comment)),
+  comment_ids: Schema.optional(Schema.Array(Schema.Number)),
   pull_requests: Schema.optional(Schema.Array(PullRequest)),
   stats: Schema.optional(
     Schema.NullOr(
@@ -208,6 +214,8 @@ function parseNextCursor(next: string | null | undefined): string | null {
   return next;
 }
 
+class SearchKey extends Data.Class<{ token: Redacted.Redacted<string>; query: string }> {}
+
 type Query = Readonly<Record<string, string | number | undefined>>;
 
 export class ShortcutApi extends Context.Service<
@@ -217,17 +225,16 @@ export class ShortcutApi extends Context.Service<
     readonly member: (token?: string) => Effect.Effect<ShortcutMemberInfo, IssueTrackerError>;
     readonly workflows: (
       token?: string,
+      refresh?: boolean,
     ) => Effect.Effect<ReadonlyArray<ShortcutWorkflow>, IssueTrackerError>;
-    readonly members: () => Effect.Effect<ReadonlyArray<ShortcutMember>, IssueTrackerError>;
+    readonly members: (
+      refresh?: boolean,
+    ) => Effect.Effect<ReadonlyArray<ShortcutMember>, IssueTrackerError>;
     readonly labels: () => Effect.Effect<ReadonlyArray<ShortcutLabel>, IssueTrackerError>;
-    readonly searchStories: (input: {
-      readonly query: string;
-      readonly pageSize: number;
-      readonly next?: string | undefined;
-    }) => Effect.Effect<
-      { readonly data: ReadonlyArray<ShortcutStory>; readonly next: string | null },
-      IssueTrackerError
-    >;
+    readonly searchStories: (
+      query: string,
+      refresh?: boolean,
+    ) => Effect.Effect<ReadonlyArray<ShortcutStory>, IssueTrackerError>;
     readonly getStory: (id: number) => Effect.Effect<ShortcutStory, IssueTrackerError>;
     readonly getStoryHistory: (
       id: number,
@@ -341,35 +348,87 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const member: ShortcutApi["Service"]["member"] = (token) =>
-    send("member", MemberInfo, { method: "GET", path: "/member", token });
+  const metadata = Effect.fn("ShortcutApi.metadata")(function* <A>(
+    operation: string,
+    read: (token: string) => Effect.Effect<A, IssueTrackerError>,
+  ) {
+    const cache = yield* Cache.makeWith(
+      (token: Redacted.Redacted<string>) => read(Redacted.value(token)),
+      {
+        capacity: 16,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(1) : Duration.zero),
+      },
+    );
+    // Settings probes must always verify the supplied token against Shortcut.
+    return (token?: string, refresh = false) =>
+      token !== undefined
+        ? read(token)
+        : storedToken(operation).pipe(
+            Effect.flatMap((value) => {
+              const key = Redacted.make(value);
+              return refresh
+                ? Cache.invalidate(cache, key).pipe(Effect.andThen(Cache.get(cache, key)))
+                : Cache.get(cache, key);
+            }),
+          );
+  });
 
-  const workflows: ShortcutApi["Service"]["workflows"] = (token) =>
-    send("workflows", Schema.Array(Workflow), { method: "GET", path: "/workflows", token });
-
-  const members: ShortcutApi["Service"]["members"] = () =>
-    send("members", Schema.Array(Member), { method: "GET", path: "/members" });
+  const member = yield* metadata("member", (token) =>
+    send("member", MemberInfo, { method: "GET", path: "/member", token }),
+  );
+  const workflows = yield* metadata("workflows", (token) =>
+    send("workflows", Schema.Array(Workflow), { method: "GET", path: "/workflows", token }),
+  );
+  const members = yield* metadata("members", (token) =>
+    send("members", Schema.Array(Member), { method: "GET", path: "/members", token }),
+  );
 
   const labels: ShortcutApi["Service"]["labels"] = () =>
     send("labels", Schema.Array(Label), { method: "GET", path: "/labels" });
 
-  const searchStories: ShortcutApi["Service"]["searchStories"] = (input) =>
-    send(
-      "searchStories",
-      Schema.Struct({
-        data: Schema.Array(Story),
-        next: Schema.optional(Schema.NullOr(Schema.String)),
-      }),
-      {
-        method: "GET",
-        path: "/search/stories",
-        query: {
-          query: input.query,
-          page_size: input.pageSize,
-          ...(input.next === undefined ? {} : { next: input.next }),
-        },
-      },
-    ).pipe(Effect.map((page) => ({ data: page.data, next: parseNextCursor(page.next) })));
+  // Shortcut caps a search at 1,000 ranked results. Sort and filter one shared slim
+  // result set before slicing it into T3 pages, even when several workflows share it.
+  const searches = yield* Cache.makeWith(
+    Effect.fn("ShortcutApi.searchWindow")(function* ({ token, query }: SearchKey) {
+      const stories = new Map<number, ShortcutStory>();
+      const seen = new Set<string>();
+      let next: string | undefined;
+      for (let page = 0; page < 4; page++) {
+        const result = yield* send(
+          "searchStories",
+          Schema.Struct({
+            data: Schema.Array(Story),
+            next: Schema.optional(Schema.NullOr(Schema.String)),
+          }),
+          {
+            method: "GET",
+            path: "/search/stories",
+            token: Redacted.value(token),
+            query: { query, detail: "slim", page_size: 250, next },
+          },
+        );
+        for (const story of result.data) stories.set(story.id, story);
+        const cursor = parseNextCursor(result.next);
+        if (cursor === null || seen.has(cursor)) break;
+        seen.add(cursor);
+        next = cursor;
+      }
+      return [...stories.values()];
+    }),
+    {
+      capacity: 12,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero),
+    },
+  );
+  const searchStories = Effect.fn("ShortcutApi.searchStories")(function* (
+    query: string,
+    refresh = false,
+  ) {
+    const token = yield* storedToken("searchStories");
+    const key = new SearchKey({ token: Redacted.make(token), query });
+    if (refresh) yield* Cache.invalidate(searches, key);
+    return yield* Cache.get(searches, key);
+  });
 
   const getStory: ShortcutApi["Service"]["getStory"] = (id) =>
     send("getStory", Story, { method: "GET", path: `/stories/${id}` });
@@ -381,22 +440,26 @@ export const make = Effect.gen(function* () {
     });
 
   const createStory: ShortcutApi["Service"]["createStory"] = (body) =>
-    send("createStory", Story, { method: "POST", path: "/stories", body });
+    send("createStory", Story, { method: "POST", path: "/stories", body }).pipe(
+      Effect.tap(() => Cache.invalidateAll(searches)),
+    );
 
   const updateStory: ShortcutApi["Service"]["updateStory"] = (id, body) =>
-    send("updateStory", Story, { method: "PUT", path: `/stories/${id}`, body });
+    send("updateStory", Story, { method: "PUT", path: `/stories/${id}`, body }).pipe(
+      Effect.tap(() => Cache.invalidateAll(searches)),
+    );
 
   const createComment: ShortcutApi["Service"]["createComment"] = (id, text) =>
     send("createComment", Schema.Unknown, {
       method: "POST",
       path: `/stories/${id}/comments`,
       body: { text },
-    }).pipe(Effect.asVoid);
+    }).pipe(Effect.andThen(Cache.invalidateAll(searches)));
 
   return ShortcutApi.of({
     member,
     workflows,
-    members,
+    members: Effect.fn("ShortcutApi.members")((refresh?: boolean) => members(undefined, refresh)),
     labels,
     searchStories,
     getStory,
