@@ -1,5 +1,6 @@
 import {
   IssueOperationError,
+  normalizeIssueKey,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
@@ -122,7 +123,7 @@ const make = Effect.gen(function* () {
     const scope = yield* requireProjectScope(input.projectId, { key: input.key });
     return {
       ...scope,
-      key: input.key,
+      key: normalizeIssueKey(scope.tracker, input.key),
       url: null,
       writable: true,
     } satisfies ResolvedTarget;

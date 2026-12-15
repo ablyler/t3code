@@ -84,6 +84,7 @@ const issueServiceLayer = Layer.succeed(
     list: unexpected("IssueService.list"),
     summaries: unexpected("IssueService.summaries"),
     detail: unexpected("IssueService.detail"),
+    inferThreadIssue: unexpected("IssueService.inferThreadIssue"),
     linkMetadata: unexpected("IssueService.linkMetadata"),
     comments: unexpected("IssueService.comments"),
     templates: unexpected("IssueService.templates"),
