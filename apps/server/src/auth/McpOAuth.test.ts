@@ -2,12 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthStandardClientScopes,
+  EnvironmentId,
   type AuthCreatePairingCredentialInput,
   EnvironmentHttpApi,
   MCP_PEER_LINK_SOFTWARE_ID,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Etag from "effect/http/Etag";
@@ -20,6 +22,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -332,6 +335,66 @@ it.effect("registers loopback and https clients and never redirects for an unver
       expect(yield* json<Record<string, unknown>>(forgedDetails)).not.toHaveProperty("redirectTo");
     }),
   ),
+);
+
+it.effect(
+  "only grants issues to the pinned session or approved full-access client across logins",
+  () =>
+    withRoutes((_handler, auth) =>
+      Effect.gen(function* () {
+        const hasIssues = (token: string, env: Record<string, string>) =>
+          McpHttpServer.McpClientAuthenticator.pipe(
+            Effect.flatMap((authenticator) =>
+              authenticator.authenticate(
+                HttpServerRequest.fromWeb(
+                  at("/mcp", { headers: { authorization: `Bearer ${token}` } }),
+                ),
+              ),
+            ),
+            Effect.map((scope) => scope?.capabilities.has("issues")),
+            Effect.provide(
+              McpOAuth.layerMcpClientAuthenticator.pipe(
+                Layer.provide(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+                Layer.provide(
+                  Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                    getDescriptor: Effect.die("OAuth only needs the environment ID"),
+                    getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-mcp-test")),
+                  }),
+                ),
+                Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+              ),
+            ),
+          );
+        const login = (access: EnvironmentAuth.McpClientSession["access"], peerLink = false) =>
+          auth.issueMcpClientSession({
+            label: "Codex",
+            access,
+            peerLink,
+            client: { deviceType: "bot" },
+          });
+        const first = yield* login("full-access");
+        const next = yield* login("full-access");
+        const pinned = { T3CODE_MCP_ISSUES_SESSION_ID: first.sessionId };
+        const automatic = { T3CODE_MCP_ISSUES_FULL_ACCESS_CLIENT: "Codex" };
+        expect(yield* hasIssues(first.token, {})).toBe(false);
+        expect(yield* hasIssues(first.token, pinned)).toBe(true);
+        expect(yield* hasIssues(next.token, pinned)).toBe(false);
+        expect(yield* hasIssues(first.token, automatic)).toBe(true);
+        expect(yield* hasIssues(next.token, automatic)).toBe(true);
+        expect(
+          yield* hasIssues(next.token, { T3CODE_MCP_ISSUES_FULL_ACCESS_CLIENT: "Other" }),
+        ).toBe(false);
+        for (const mode of [
+          "read-only",
+          "approval-required",
+          "auto-accept-edits",
+          "auto",
+        ] as const) {
+          expect(yield* hasIssues((yield* login(mode)).token, automatic)).toBe(false);
+        }
+        expect(yield* hasIssues((yield* login("full-access", true)).token, automatic)).toBe(false);
+      }),
+    ),
 );
 
 it.effect("signs in with a pairing code and issues a token only /mcp accepts", () =>
