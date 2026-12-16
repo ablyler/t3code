@@ -1,6 +1,7 @@
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as Context from "effect/Context";
+import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Scope from "effect/Scope";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,14 @@ import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 import { fileInstallingMarker } from "./providerMaintenanceCommandCoordinator.ts";
+
+class SessionDrainTimeout extends Schema.TaggedError<SessionDrainTimeout>()("SessionDrainTimeout", {
+  cause: Schema.Defect(),
+}) {
+  override get message() {
+    return "Update postponed after 10 minutes waiting for provider sessions to close. Finish active work or stop any development servers started by the agent, then retry.";
+  }
+}
 
 interface RunningSession {
   readonly scope: Scope.Scope;
@@ -58,7 +67,7 @@ export class ProviderInstallationGate extends Context.Service<
       instanceIds: ReadonlyArray<ProviderInstanceId>,
       effect: Effect.Effect<A, E, R>,
       installation?: LocatedInstallation | null,
-    ) => Effect.Effect<A, E, R>;
+    ) => Effect.Effect<A, E | SessionDrainTimeout, R>;
     /** Names the installation an instance runs, so `execute` can wait for another server's update. */
     readonly setInstallationResolver: (
       resolve: (instanceId: ProviderInstanceId) => Effect.Effect<Installation | null>,
@@ -172,7 +181,13 @@ export const make = (marker: InstallingMarker) => {
     });
     const drained = instanceGates.reduceRight(
       (inner, gate) => gate.room.withPermits(ROOM_PERMITS)(inner),
-      Effect.andThen(drainSessions, marked),
+      // A listening server can keep an idle session alive indefinitely. Bound only the
+      // wait for sessions, never their work or the installer that replaces the CLI.
+      drainSessions.pipe(
+        Effect.timeout("10 minutes"),
+        Effect.mapError((cause) => new SessionDrainTimeout({ cause })),
+        Effect.andThen(marked),
+      ),
     );
     return yield* instanceGates.reduceRight(
       (inner, gate) => gate.turnstile.withPermits(1)(inner),
