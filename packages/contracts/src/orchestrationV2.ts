@@ -3761,6 +3761,10 @@ export const OrchestrationV2Command = Schema.Union([
     displayKey: TrimmedNonEmptyString,
     title: TrimmedNonEmptyString,
     source: ThreadIssueLinkSource,
+    /** Apply a background match only while the thread still names the same issue. */
+    inferredFrom: Schema.optionalKey(
+      Schema.Struct({ title: Schema.String, branch: Schema.NullOr(GitRefName) }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.issue.unlink"),

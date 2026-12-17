@@ -15,7 +15,15 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
     const sql = yield* SqlClient.SqlClient;
     const at = (day: number) => `2026-11-0${day}T00:00:00.000Z`;
     const issue = { tracker: "linear", host: "linear.app", scope: "eng", key: "ENG-7" };
+    const shortcut = {
+      tracker: IssueTrackerKind.make("shortcut"),
+      host: "app.shortcut.com",
+      scope: "500",
+      key: "42",
+    };
     const fixtures = [
+      { id: "prefixed", day: 1, issues: [{ ...shortcut, key: "SC-42" }] },
+      { id: "numeric", day: 2, issues: [shortcut] },
       { id: "older", day: 1, issues: [issue] },
       { id: "newer", day: 2, issues: [{ ...issue, key: "ENG-8" }, issue] },
       { id: "settled", day: 3, issues: [issue], payload: { settledOverride: "settled" } },
@@ -41,6 +49,10 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
       `;
     }
 
+    for (const key of ["42", "sc-42"]) {
+      const matches = yield* listLinkedIssueThreads({ ...shortcut, key });
+      expect(matches.threads.map((row) => row.id)).toEqual(["numeric", "prefixed"]);
+    }
     const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
     const result = yield* listLinkedIssueThreads({
       tracker: IssueTrackerKind.make("linear"),
