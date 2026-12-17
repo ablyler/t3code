@@ -193,6 +193,8 @@ import {
 import { resolvePullRequestPreviewTarget } from "@t3tools/client-runtime/change-request-links";
 import {
   mayContainStandaloneIssueLink,
+  mayContainShortcutStory,
+  shortcutStoryBase,
   resolveIssueLinkTarget,
 } from "@t3tools/client-runtime/issue-links";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -798,9 +800,15 @@ function useChatMarkdownState(
   const projects = useProjects();
   const issueProjects = projects.filter((project) => project.environmentId === environmentId);
   // Only text naming a standalone tracker asks for its bindings, whose read probes the tracker.
+  const storyProjectId =
+    issuesEnabled && threadRef && mayContainShortcutStory(text)
+      ? readThreadShell(threadRef)?.projectId
+      : undefined;
   const issueTrackers =
     useEnvironmentQuery(
-      issuesEnabled && environmentId !== null && mayContainStandaloneIssueLink(text)
+      issuesEnabled &&
+        environmentId !== null &&
+        (storyProjectId !== undefined || mayContainStandaloneIssueLink(text))
         ? issueTrackerEnvironment.connections({ environmentId, input: {} })
         : null,
     ).data ?? undefined;
@@ -1258,6 +1266,8 @@ function useChatMarkdownState(
     openMarkdownMedia,
     projects,
     issueProjects,
+    storyBase:
+      storyProjectId && issueTrackers ? shortcutStoryBase(storyProjectId, issueTrackers) : null,
     issueTrackers,
     linkedThreadPullRequestFor,
     resolveThreadPullRequest,
@@ -1583,6 +1593,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           ? resolveIssueLinkTarget({
               url: href,
               projects: issueProjects,
+              preferredProjectId: threadRef ? readThreadShell(threadRef)?.projectId : undefined,
               trackers: issueTrackers,
             })
           : null;
@@ -1780,7 +1791,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
             });
           }}
         >
-          {faviconHost && hasText && !isPullRequestAutolink ? (
+          {faviconHost && hasText && !isPullRequestAutolink && !("data-shortcut-story" in props) ? (
             <MarkdownExternalLinkContent host={faviconHost} plainText={plainHastText(node)}>
               {linkChildren}
             </MarkdownExternalLinkContent>
@@ -2427,12 +2438,17 @@ function ChatMarkdown({
   const bindMarkdownRef = (node: HTMLElement | null) => {
     markdownRef.current = node;
   };
-  const markdown = wordsOptions(extensions, {
-    math: componentState.mathEnabled,
-    breaks: lineBreaks,
-    escapeHtml: !parseRawHtml,
-    insights: renderInsights && text.includes("★ Insight"),
-  });
+  const markdown = wordsOptions(
+    componentState.storyBase && !extensions.changeRequest
+      ? { ...extensions, shortcutStoryBase: componentState.storyBase }
+      : extensions,
+    {
+      math: componentState.mathEnabled,
+      breaks: lineBreaks,
+      escapeHtml: !parseRawHtml,
+      insights: renderInsights && text.includes("★ Insight"),
+    },
+  );
   const blocks = streamingBlocks ?? [text];
   const sources = [];
   let offset = 0;
