@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, SourceControlProviderKind, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  IssueTrackerKind,
+  ProjectId,
+  SourceControlProviderKind,
+  ThreadId,
+} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({ openIssue: vi.fn() }));
@@ -22,7 +28,9 @@ vi.mock("../state/server", () => ({
   environmentServerConfigsAtom: {},
 }));
 vi.mock("../state/entities", () => ({
+  readThreadShell: () => ({ projectId: ProjectId.make("project") }),
   readProjects: () => [
+    { id: ProjectId.make("other"), environmentId },
     {
       id: ProjectId.make("project"),
       environmentId,
@@ -65,6 +73,46 @@ describe("useOpenIssueLink", () => {
     expect(state.openIssue).toHaveBeenCalledWith(
       threadRef,
       expect.objectContaining({ tracker: "github", scope: "owner/repo", key: "1" }),
+    );
+  });
+
+  it("opens the story in the thread's project when two bindings share a workspace", () => {
+    setup();
+    const tracker = IssueTrackerKind.make("shortcut");
+    const story = "https://app.shortcut.com/acme/story/26";
+    const trackers = {
+      trackers: [
+        {
+          tracker,
+          displayName: "Shortcut",
+          host: "app.shortcut.com",
+          scopeNoun: "workflow",
+          credential: { label: "API token", helpUrl: null },
+          connected: true,
+          account: "Alice",
+          detail: null,
+          workspace: "acme",
+          scopes: [],
+        },
+      ],
+      bindings: {
+        [ProjectId.make("other")]: { tracker, scope: "400" },
+        [ProjectId.make("project")]: { tracker, scope: "500" },
+      },
+    };
+    const open = useOpenIssueLink(threadRef);
+    expect(open(click({ shiftKey: true }), story, environmentId, trackers)).toBe(false);
+    expect(state.openIssue).not.toHaveBeenCalled();
+    expect(open(click(), story, environmentId, trackers)).toBe(true);
+    expect(state.openIssue).toHaveBeenCalledWith(
+      threadRef,
+      expect.objectContaining({
+        projectId: "project",
+        tracker,
+        scope: "acme",
+        key: "26",
+        url: story,
+      }),
     );
   });
 });

@@ -6242,6 +6242,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             };
           }
           if (existing) return thread;
+          const inferred = command.inferredFrom;
+          if (
+            inferred &&
+            (thread.issues !== undefined ||
+              thread.archivedAt ||
+              thread.handoff ||
+              thread.projectId !== command.projectId ||
+              thread.title !== inferred.title ||
+              thread.branch !== inferred.branch)
+          )
+            return thread;
           return {
             ...thread,
             issues: [
@@ -6259,7 +6270,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 linkedAt: DateTime.formatIso(now),
               },
             ],
-            updatedAt: now,
+            updatedAt: inferred ? thread.updatedAt : now,
           };
         }
         case "thread.pull-request-watch.checks-reopen": {
