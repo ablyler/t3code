@@ -343,6 +343,55 @@ describe("providerMaintenanceRunner", () => {
     );
   });
 
+  it.effect(
+    "releases the update queue when a live Codex session cannot close, then permits retry",
+    () => {
+      const calls: string[] = [];
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseProvider, {
+          installedVersionAfterUpdate: "1.0.0",
+        });
+        const runner = yield* makeTestRunner(registry);
+        const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+        const requestIdleRelease = yield* Deferred.make<void>();
+        const closed = yield* Deferred.make<void>();
+        yield* gate.execute(CODEX_INSTANCE_ID, Effect.void, {
+          scope: yield* Effect.scope,
+          requestIdleRelease,
+          closed,
+        });
+        const update = yield* runner.updateProvider(CODEX_DRIVER).pipe(Effect.forkScoped);
+        yield* Deferred.await(requestIdleRelease);
+        const later = yield* gate
+          .execute(CODEX_INSTANCE_ID, Effect.succeed("available"))
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust("10 minutes");
+        const state = (yield* Fiber.join(update)).providers[0]?.updateState;
+        assert.equal(state?.status, "failed");
+        assert.match(state?.message ?? "", /development servers.*retry/);
+        assert.equal(yield* Fiber.join(later), "available");
+        assert.isFalse(yield* Deferred.isDone(closed));
+        assert.deepStrictEqual(calls, []);
+        yield* Deferred.succeed(closed, undefined);
+        const retry = yield* runner.updateProvider(CODEX_DRIVER);
+        assert.equal(retry.providers[0]?.updateState?.status, "succeeded");
+        assert.deepStrictEqual(calls, ["npm"]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ProviderInstallationGate.layer,
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.0.0"),
+            layerMockSpawner((command) => {
+              calls.push(command);
+              return { stdout: "updated" };
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("auto-updates a day-old release when idle and retries a failure once", () => {
     const installed: string[] = [];
     return Effect.gen(function* () {
