@@ -52,7 +52,7 @@ const UPDATE_PROGRESS_MAX_LENGTH = 200;
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
 const UPDATE_DRAIN_TIMEOUT = Duration.seconds(5);
 const UPDATE_BUSY_MESSAGE =
-  "Active turns or a running server are using this provider. Finish or stop them, then try updating again.";
+  "Active turns or a running server are using this provider. Finish active turns or stop any development servers started by the agent, then retry.";
 
 export interface ProviderMaintenanceCommandResult {
   readonly stdout: string;
