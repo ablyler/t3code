@@ -9,6 +9,7 @@ import {
   CommandId,
   threadIssueKeysEqual,
   type IssueLinkedThreadsResult,
+  type OrchestrationV2ThreadShell,
   type IssueOperationError,
   type IssueRef,
   type ThreadId,
@@ -31,6 +32,7 @@ export interface LinkThreadIssueInput {
   readonly displayKey: string;
   readonly title: string;
   readonly source: ThreadIssueLinkSource;
+  readonly inferredFrom?: Pick<OrchestrationV2ThreadShell, "title" | "branch">;
 }
 
 export interface UnlinkThreadIssueInput {
@@ -91,6 +93,7 @@ const make = Effect.gen(function* () {
         displayKey: input.displayKey,
         title: input.title,
         source: input.source,
+        ...(input.inferredFrom && { inferredFrom: input.inferredFrom }),
       });
       return { alreadyLinked: false };
     },
