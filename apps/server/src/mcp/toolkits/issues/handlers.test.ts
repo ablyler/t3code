@@ -361,6 +361,36 @@ const makeLinearTracker = (
 });
 
 describe("issue toolkit handlers", () => {
+  it.effect("uses one numeric Shortcut key for metadata and links created by display key", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tracker = IssueTrackerKind.make("shortcut");
+        const { call, links } = yield* makeHarness({
+          issueOverrides: {
+            projectScope: (projectId) =>
+              Effect.succeed({ projectId, tracker, host: "app.shortcut.com", scope: "500" }),
+            linkMetadata: ({ key }) =>
+              Effect.succeed({
+                displayKey: `sc-${key}`,
+                title: "Story",
+                url: `https://app.shortcut.com/acme/story/${key}`,
+              }),
+          },
+        });
+        expect(yield* call("link_issue", { key: "SC-42" })).toMatchObject({
+          key: "42",
+        });
+        expect(yield* Ref.get(links)).toMatchObject([
+          {
+            displayKey: "sc-42",
+            ref: { key: "42", scope: "500" },
+            url: "https://app.shortcut.com/acme/story/42",
+          },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("returns a Linear issue by URL with one issue read left before the rate limit", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -91,6 +91,9 @@ export class PortDiscovery extends Context.Service<
  * server stays attributed after its launching shell exits or the agent settles.
  */
 export const AGENT_THREAD_ENV = "T3CODE_THREAD_ID";
+// Codex can put each stdio MCP server in its own process group. Its internal listener
+// would otherwise look like a development server and keep the app-server alive.
+export const STDIO_MCP_ENV = "T3CODE_STDIO_MCP";
 
 /**
  * Set next to the thread on a stdio MCP server an agent CLI starts outside its own process group.
@@ -412,14 +415,17 @@ const lsofProcessIds = (raw: string): ReadonlyArray<number> => {
 const AGENT_THREAD_ASSIGNMENT = new RegExp(`(?:^|\\s)${AGENT_THREAD_ENV}=(\\S+)`);
 const AGENT_MCP_SERVER_ASSIGNMENT = new RegExp(`(?:^|\\s)${AGENT_MCP_SERVER_ENV}=`);
 
+const STDIO_MCP_ASSIGNMENT = new RegExp(`(?:^|\\s)${STDIO_MCP_ENV}=1(?:\\s|$)`);
+
 /** A browser an agent's tool drives listens only for DevTools, which is not a page to preview. */
 const DEVTOOLS_PORT_ARGUMENT = /(?:^|[\s\0])--remote-debugging-port=/;
 
 /** Reads `/proc/<pid>/environ`, whose entries are NUL-separated. */
 const parseProcEnvironThread = (raw: string): ThreadId | null => {
   const prefix = `${AGENT_THREAD_ENV}=`;
-  const value = raw
-    .split("\0")
+  const entries = raw.split("\0");
+  if (entries.includes(`${STDIO_MCP_ENV}=1`)) return null;
+  const value = entries
     .find((entry) => entry.startsWith(prefix))
     ?.slice(prefix.length)
     .trim();
@@ -483,7 +489,10 @@ const parsePsEnvironmentRows = (raw: string): ReadonlyMap<number, PsEnvironmentR
     rows.set(Number(match[1]), {
       parent: Number(match[2]),
       group: Number(match[3]),
-      threadId: value && !DEVTOOLS_PORT_ARGUMENT.test(match[4]!) ? ThreadId.make(value) : null,
+      threadId:
+        value && !STDIO_MCP_ASSIGNMENT.test(match[4]!) && !DEVTOOLS_PORT_ARGUMENT.test(match[4]!)
+          ? ThreadId.make(value)
+          : null,
       mcpServer: AGENT_MCP_SERVER_ASSIGNMENT.test(match[4]!),
     });
   }
@@ -1295,10 +1304,17 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
                 ),
               )
             : (yield* scanUnixListeners(resolveOwners)).owners;
-        return [...owners.values()].some(
-          (owner) =>
-            owner.terminal === null && owner.agent != null && threadIds.has(owner.agent.threadId),
-        );
+        for (const [pid, owner] of owners) {
+          if (
+            owner.terminal === null &&
+            owner.agent != null &&
+            threadIds.has(owner.agent.threadId)
+          ) {
+            yield* Effect.annotateCurrentSpan("listener.pid", pid);
+            return true;
+          }
+        }
+        return false;
       }).pipe(
         Effect.ensuring(
           Effect.gen(function* () {

@@ -1,6 +1,7 @@
 import {
   IssueLinkedThreadsResult,
   IssueOperationError,
+  normalizeIssueKey,
   threadIssueKeysEqual,
   type ThreadIssueKey,
 } from "@t3tools/contracts";
@@ -15,8 +16,12 @@ const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult)
 export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
   function* (key: ThreadIssueKey) {
     const sql = yield* SqlClient.SqlClient;
-    const trimmedKey = key.key.trim();
-    const hasNonAscii = /[^\x00-\x7f]/.test(trimmedKey);
+    const canonical = normalizeIssueKey(key.tracker, key.key);
+    const hasNonAscii = /[^\x00-\x7f]/.test(canonical);
+    const matches =
+      key.tracker === "shortcut"
+        ? sql`lower(json_extract(link.value, '$.key')) IN (${canonical}, ${"sc-" + canonical})`
+        : sql`lower(json_extract(link.value, '$.key')) = ${canonical.toLowerCase()}`;
     // The CASE stops SQLite hoisting the side-chat check out of the link loop,
     // where it would re-parse every thread's payload, not just matching ones.
     const rows = yield* sql<{
@@ -46,8 +51,7 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
              THEN json_type(t.payload_json, '$.issues[0]')
              END) IS NOT NULL
         -- SQLite's lower() folds ASCII only; non-ASCII keys pass through to threadIssueKeysEqual.
-        AND CASE WHEN ${hasNonAscii ? 1 : 0} = 1
-            OR lower(json_extract(link.value, '$.key')) = ${trimmedKey.toLowerCase()}
+        AND CASE WHEN ${hasNonAscii ? 1 : 0} = 1 OR ${matches}
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           ELSE 0
         END
