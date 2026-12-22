@@ -13,6 +13,16 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects, readThreadShell } from "../state/entities";
 import { environmentServerConfigsAtom } from "../state/server";
 
+export function preferredIssueLinkProjectId(
+  threadRef?: ScopedThreadRef,
+  trackers?: IssueTrackerConnectionList,
+  readShell?: typeof readThreadShell,
+) {
+  return trackers !== undefined && threadRef
+    ? (readShell ?? readThreadShell)(threadRef)?.projectId
+    : undefined;
+}
+
 /**
  * Opens an issue link beside the thread, and says whether it did. Anything else — a host no
  * project here is on, a link that merely looks like one — is left alone for the caller to handle
@@ -45,7 +55,7 @@ export function useOpenIssueLink(
     if (serverConfigs.get(environmentId)?.environment.capabilities.issues !== true) return false;
     const target = resolveIssueLinkTarget({
       url: targetUrl,
-      preferredProjectId: threadRef ? readThreadShell(threadRef)?.projectId : undefined,
+      preferredProjectId: preferredIssueLinkProjectId(threadRef, trackers),
       projects: readProjects().filter((project) => project.environmentId === environmentId),
       trackers,
     });

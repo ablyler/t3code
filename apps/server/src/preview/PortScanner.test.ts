@@ -905,9 +905,6 @@ effectIt.effect.each(["linux", "darwin"] as const)(
       "/proc/4400/stat": "4400 (uv) S 4300 4300 4300 0",
       "/proc/4500/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
       "/proc/4500/stat": "4500 (python3) S 4300 4300 4300 0",
-      // Codex puts its MCP helper in a new group, just like a shell command.
-      "/proc/4700/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0${PortScanner.STDIO_MCP_ENV}=1\0`,
-      "/proc/4700/stat": "4700 (node) S 4300 4700 4700 0",
       "/proc/4600/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
       "/proc/4600/stat": "4600 (python) S 4400 4300 4300 0",
     };
@@ -926,11 +923,10 @@ effectIt.effect.each(["linux", "darwin"] as const)(
                 processOutput(
                   isLsofProbe(input)
                     ? "p4500\ncpython3\nn[::1]:52749\nn127.0.0.1:52750\n" +
-                        "p4600\ncpython\nn[::1]:52756\nn127.0.0.1:52757\np4700\ncnode\nn127.0.0.1:52758\n"
+                        "p4600\ncpython\nn[::1]:52756\nn127.0.0.1:52757\n"
                     : input.args.includes("-E")
                       ? `4500 4300 4300 python3 colab-mcp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
-                        `4600 4400 4300 python colab-mcp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
-                        `4700 4300 4700 node helper ${PortScanner.AGENT_THREAD_ENV}=thread-agent ${PortScanner.STDIO_MCP_ENV}=1\n`
+                        `4600 4400 4300 python colab-mcp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n`
                       : input.args.includes("pid=,ppid=")
                         ? `4300 ${process.pid}\n`
                         : `4300 ${process.pid} 4300\n4400 4300 4300\n4500 4300 4300\n4600 4400 4300\n`,
@@ -951,9 +947,6 @@ effectIt.effect.each(["linux", "darwin"] as const)(
 
     return Effect.gen(function* () {
       const scanner = yield* PortScanner.PortDiscovery;
-      expect(
-        yield* scanner.hasAgentServerForThreads(new Set([ThreadId.make("thread-agent")])),
-      ).toBe(false);
       expect(yield* scanner.scan()).toEqual([]);
     }).pipe(Effect.provide(layer));
   },

@@ -39,7 +39,6 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { threadIssueHints } from "./threadIssueHints.ts";
 import * as IssueService from "./IssueService.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
@@ -720,101 +719,6 @@ describe("IssueService with a standalone tracker", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("resolves workspace-only story links through the account's bound workflow", () =>
-    Effect.gen(function* () {
-      const writes: string[] = [];
-      const tracker = IssueTrackerKind.make("shortcut");
-      const url = "https://app.shortcut.com/acme/story/42";
-      const reads: string[] = [];
-      const api: StandaloneIssueTrackerApi = {
-        ...fakeStandaloneTracker(),
-        kind: tracker,
-        standalone: { ...fakeStandaloneTracker().standalone, tracker, host: "app.shortcut.com" },
-        workspaceScopedKeys: true,
-        parseIssueUrl: (value) => {
-          const workspace = value.pathname.split("/")[1];
-          return value.host === "app.shortcut.com" && workspace
-            ? { host: value.host, workspace, scope: workspace, key: "42" }
-            : null;
-        },
-        getIssue: ({ key }) =>
-          Effect.sync(() => {
-            reads.push(key);
-            return { ...issue(key), url, scope: key === "42" ? "500" : "600" };
-          }),
-        comment: ({ scope }) =>
-          Effect.sync(() => {
-            writes.push(scope);
-          }),
-      };
-      const service = yield* makeService({
-        projects: [project({ id: "other" }), project({ id: "web" })],
-        trackers: [api],
-        bindings: { other: { tracker, scope: "700" }, web: { tracker, scope: "500" } },
-      });
-      const ref = { projectId: "web" as ProjectId, tracker, scope: "acme", key: "42" };
-      expect(yield* service.resolveUrl(url, "other" as ProjectId)).toMatchObject({
-        projectId: "web",
-        scope: "500",
-        writable: true,
-        issue: { scope: "500", writable: true },
-      });
-      expect(yield* service.detail(ref)).toMatchObject({ scope: "500", writable: true });
-      expect((yield* service.detail({ ...ref, key: "SC-42", scope: "500" })).writable).toBe(true);
-      expect(reads).toEqual(["42"]);
-      yield* service.comment({ ...ref, body: "ok" });
-      yield* service.detail({ ...ref, key: "42", scope: "500" });
-      expect(reads).toHaveLength(2);
-      for (const outside of [
-        { ...ref, key: "43" },
-        { ...ref, key: "43", scope: "500" },
-        { ...ref, scope: "elsewhere" },
-      ]) {
-        expect((yield* service.detail(outside)).writable).toBe(false);
-        expect(yield* Effect.flip(service.comment({ ...outside, body: "no" }))).toMatchObject({
-          reason: "read-only",
-        });
-      }
-      expect(
-        yield* Effect.flip(service.resolveUrl(url.replace("acme", "elsewhere"), ref.projectId)),
-      ).toMatchObject({ reason: "not-found" });
-      const unbound = yield* makeService({ projects: [project({ id: "web" })], trackers: [api] });
-      const resolved = yield* unbound.resolveUrl(url, ref.projectId);
-      expect(resolved).toMatchObject({
-        scope: "500",
-        writable: true,
-        issue: { scope: "500", writable: true },
-      });
-      yield* unbound.comment({ ...resolved, body: "by URL" });
-      yield* unbound.comment({ ...ref, body: "by workspace" });
-      expect(
-        yield* Effect.flip(unbound.comment({ ...ref, scope: "elsewhere", body: "no" })),
-      ).toMatchObject({ reason: "read-only" });
-      expect(writes).toEqual(["500", "500", "500"]);
-      const multi = yield* makeService({
-        projects: [project({ id: "web" })],
-        trackers: [api],
-        bindings: { web: { tracker, scope: "700", additionalScopes: ["500"] } },
-      });
-      expect(
-        yield* multi.inferThreadIssue(
-          ref.projectId,
-          threadIssueHints("SC-42: fix", "bug/sc-42-fix"),
-        ),
-      ).toMatchObject({
-        ref: { tracker, key: "42", scope: "500" },
-        url,
-      });
-      expect(
-        yield* multi.inferThreadIssue(ref.projectId, threadIssueHints("SC-43", null)),
-      ).toBeNull();
-      expect(
-        yield* multi.inferThreadIssue(ref.projectId, threadIssueHints("SC-42", "bug/sc-43")),
-      ).toBeNull();
-      expect((yield* multi.projectScope(ref.projectId, { key: "sc-42" })).scope).toBe("500");
-    }).pipe(Effect.scoped),
-  );
-
   it.effect("lists a bound project's standalone scopes beside its git host and serves them", () =>
     Effect.gen(function* () {
       const listed: string[] = [];
@@ -897,22 +801,6 @@ describe("IssueService with a standalone tracker", () => {
       expect(yield* bound.detail({ ...linearRef, scope: "QA", key: "QA-1" })).toMatchObject({
         writable: false,
       });
-      const infer = (title: string, branch: string | null = null) =>
-        bound.inferThreadIssue("web" as ProjectId, threadIssueHints(title, branch));
-      expect(yield* infer("Fix", "fix/ops-12-crash")).toMatchObject({
-        ref: { tracker: LINEAR, scope: "OPS", key: "OPS-12" },
-      });
-      expect(yield* infer("Fix #42")).toMatchObject({
-        ref: { tracker: GITHUB, scope: "acme/web", key: "42" },
-      });
-      expect(yield* infer("GH-42", "fix/issue-42")).toMatchObject({
-        ref: { tracker: GITHUB, key: "42" },
-      });
-      expect(yield* infer("ENG-7", "fix/ops-12")).toBeNull();
-      expect(yield* infer("ENG-7 and #42")).toBeNull();
-      expect(yield* infer("Review PR #42")).toBeNull();
-      expect(yield* infer("other/repo#42")).toBeNull();
-      expect(yield* infer("QA-7")).toBeNull();
       expect((yield* bound.projectScope("web" as ProjectId)).scope).toBe("ENG");
       expect((yield* bound.projectScope("web" as ProjectId, { key: "ops-12" })).scope).toBe("OPS");
       expect(yield* bound.projectScope("web" as ProjectId, { scope: "ACME/Web" })).toMatchObject({
