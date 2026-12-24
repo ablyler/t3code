@@ -199,6 +199,8 @@ import {
 import { resolvePullRequestPreviewTarget } from "@t3tools/client-runtime/change-request-links";
 import {
   mayContainStandaloneIssueLink,
+  mayContainShortcutStory,
+  shortcutStoryBase,
   resolveIssueLinkTarget,
 } from "@t3tools/client-runtime/issue-links";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -550,6 +552,7 @@ interface PrefixFileLinkSources {
 interface PrefixTextFlags {
   readonly hasInsight: boolean;
   readonly mayHaveIssueLink: boolean;
+  readonly mayHaveStory: boolean;
 }
 
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
@@ -562,6 +565,7 @@ const EMPTY_PREFIX_FILE_LINK_SOURCES: PrefixFileLinkSources = {
 const EMPTY_PREFIX_TEXT_FLAGS: PrefixTextFlags = {
   hasInsight: false,
   mayHaveIssueLink: false,
+  mayHaveStory: false,
 };
 
 function blockFileLinkSources(
@@ -612,13 +616,15 @@ function getPrefixTextFlags(finishedBlocks: ReadonlyArray<string>): PrefixTextFl
   if (cached !== undefined) return cached;
   let hasInsight = false;
   let mayHaveIssueLink = false;
+  let mayHaveStory = false;
   for (let index = 0; index < finishedBlocks.length; index += 1) {
     const block = finishedBlocks[index]!;
     if (!hasInsight && block.includes("★ Insight")) hasInsight = true;
     if (!mayHaveIssueLink && mayContainStandaloneIssueLink(block)) mayHaveIssueLink = true;
-    if (hasInsight && mayHaveIssueLink) break;
+    if (!mayHaveStory && mayContainShortcutStory(block)) mayHaveStory = true;
+    if (hasInsight && mayHaveIssueLink && mayHaveStory) break;
   }
-  const flags: PrefixTextFlags = { hasInsight, mayHaveIssueLink };
+  const flags: PrefixTextFlags = { hasInsight, mayHaveIssueLink, mayHaveStory };
   prefixTextFlagsByBlocks.set(finishedBlocks, flags);
   return flags;
 }
@@ -945,6 +951,15 @@ function useChatMarkdownState(
         ? splitMarkdownStreamBlocks(text)
         : null;
   // Only text naming a standalone tracker asks for its bindings, whose read probes the tracker.
+  const storyProjectId =
+    issuesEnabled &&
+    threadRef &&
+    (resolvedStreamingBlocks !== null
+      ? getPrefixTextFlags(resolvedStreamingBlocks.finished).mayHaveStory ||
+        mayContainShortcutStory(resolvedStreamingBlocks.tail)
+      : mayContainShortcutStory(text))
+      ? readThreadShell(threadRef)?.projectId
+      : undefined;
   const hasStandaloneIssueLink =
     issuesEnabled &&
     environmentId !== null &&
@@ -954,7 +969,7 @@ function useChatMarkdownState(
       : mayContainStandaloneIssueLink(text));
   const issueTrackers =
     useEnvironmentQuery(
-      hasStandaloneIssueLink && environmentId !== null
+      (hasStandaloneIssueLink || storyProjectId !== undefined) && environmentId !== null
         ? issueTrackerEnvironment.connections({ environmentId, input: {} })
         : null,
     ).data ?? undefined;
@@ -1395,6 +1410,8 @@ function useChatMarkdownState(
     projectId,
     projects,
     issueProjects,
+    storyBase:
+      storyProjectId && issueTrackers ? shortcutStoryBase(storyProjectId, issueTrackers) : null,
     issueTrackers,
     linkedThreadPullRequestFor,
     resolveThreadPullRequest,
@@ -1738,6 +1755,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           ? resolveIssueLinkTarget({
               url: href,
               projects: issueProjects,
+              preferredProjectId: threadRef ? readThreadShell(threadRef)?.projectId : undefined,
               trackers: issueTrackers,
             })
           : null;
@@ -1935,7 +1953,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
             });
           }}
         >
-          {faviconHost && hasText && !isPullRequestAutolink ? (
+          {faviconHost && hasText && !isPullRequestAutolink && !("data-shortcut-story" in props) ? (
             <MarkdownExternalLinkContent host={faviconHost} plainText={plainHastText(node)}>
               {linkChildren}
             </MarkdownExternalLinkContent>
@@ -2644,21 +2662,26 @@ function ChatMarkdown({
   const bindMarkdownRef = (node: HTMLElement | null) => {
     markdownRef.current = node;
   };
-  const markdown = parseOptions(extensions, {
-    math: componentState.mathEnabled,
-    mathSearch: searching && componentState.mathEnabled && /[$\\]/.test(text),
-    localFileLinks: !componentState.sourceControlContent,
-    breaks: lineBreaks,
-    escapeHtml: !parseRawHtml,
-    speechOffsets,
-    questions: renderInsights,
-    insights:
-      renderInsights &&
-      (streamingBlocks !== null
-        ? getPrefixTextFlags(streamingBlocks.finished).hasInsight ||
-          streamingBlocks.tail.includes("★ Insight")
-        : text.includes("★ Insight")),
-  });
+  const markdown = parseOptions(
+    componentState.storyBase && !extensions.changeRequest
+      ? { ...extensions, shortcutStoryBase: componentState.storyBase }
+      : extensions,
+    {
+      math: componentState.mathEnabled,
+      mathSearch: searching && componentState.mathEnabled && /[$\\]/.test(text),
+      localFileLinks: !componentState.sourceControlContent,
+      breaks: lineBreaks,
+      escapeHtml: !parseRawHtml,
+      speechOffsets,
+      questions: renderInsights,
+      insights:
+        renderInsights &&
+        (streamingBlocks !== null
+          ? getPrefixTextFlags(streamingBlocks.finished).hasInsight ||
+            streamingBlocks.tail.includes("★ Insight")
+          : text.includes("★ Insight")),
+    },
+  );
   const sources =
     streamingBlocks === null
       ? [

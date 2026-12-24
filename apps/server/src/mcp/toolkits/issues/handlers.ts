@@ -1,6 +1,7 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   IssueOperationError,
+  normalizeIssueKey,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
@@ -122,8 +123,7 @@ const make = Effect.gen(function* () {
     const scope = yield* requireProjectScope(input.projectId, { key: input.key });
     return {
       ...scope,
-      // Every tracker's keys are numbers or case-insensitive like ENG-7; links store them canonical.
-      key: input.key.trim().toUpperCase(),
+      key: normalizeIssueKey(scope.tracker, input.key).toUpperCase(),
       url: null,
       writable: true,
     } satisfies ResolvedTarget;
