@@ -1,3 +1,4 @@
+import { shortcutStoryReferences } from "@t3tools/client-runtime/issue-links";
 import type { Element, ElementContent, Root, Text } from "hast";
 import {
   init as initWords,
@@ -55,6 +56,7 @@ export interface MarkdownExtensions {
     readonly maxLength: number;
     readonly html?: "text";
   };
+  readonly shortcutStoryBase?: string;
   /** A change request's body: root-relative media resolve on its host, and references link. */
   readonly changeRequest?: {
     readonly provider: string;
@@ -948,7 +950,7 @@ const link = (href: string, label: string, properties: Element["properties"] = {
   children: [{ type: "text", value: label }],
 });
 
-/** Links in text: absolute file paths (remarkLinkAbsoluteFilePaths), then a change request's references. */
+/** Links in text: absolute file paths (remarkLinkAbsoluteFilePaths), then issue or change request references. */
 function linkText(value: string, walk: Walk): ElementContent[] | null {
   let parts: ElementContent[] = [];
   let offset = 0;
@@ -968,10 +970,13 @@ function linkText(value: string, walk: Walk): ElementContent[] | null {
   }
   if (offset < value.length) parts.push({ type: "text", value: value.slice(offset) });
   const autolinks = walk.options.extensions.changeRequest?.autolinks;
-  if (autolinks) {
+  const storyBase = walk.options.extensions.shortcutStoryBase;
+  if (autolinks || storyBase) {
     parts = parts.flatMap((part) => {
       if (part.type !== "text") return [part];
-      const found = autolinks(part.value);
+      const found = autolinks
+        ? autolinks(part.value)
+        : shortcutStoryReferences(part.value, storyBase!);
       if (found.length === 0) return [part];
       const linked: ElementContent[] = [];
       let start = 0;
@@ -980,7 +985,13 @@ function linkText(value: string, walk: Walk): ElementContent[] | null {
           linked.push({ type: "text", value: part.value.slice(start, reference.index) });
         }
         linked.push(
-          link(reference.url, reference.label, { dataPullRequestAutolink: reference.kind }),
+          link(
+            reference.url,
+            reference.label,
+            "kind" in reference
+              ? { dataPullRequestAutolink: reference.kind }
+              : { dataShortcutStory: "" },
+          ),
         );
         start = reference.index + reference.text.length;
       }
