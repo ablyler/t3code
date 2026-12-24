@@ -1738,6 +1738,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           ? resolveIssueLinkTarget({
               url: href,
               projects: issueProjects,
+              preferredProjectId: threadRef ? readThreadShell(threadRef)?.projectId : undefined,
               trackers: issueTrackers,
             })
           : null;
