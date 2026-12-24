@@ -8,8 +8,18 @@ import type { MouseEvent } from "react";
 import { readIssueListPreferences } from "../components/issue/issueListPreferences";
 import { ISSUES_PANEL_REF, PULL_REQUESTS_PANEL_REF, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readProjects } from "../state/entities";
+import { readProjects, readThreadShell } from "../state/entities";
 import { environmentServerConfigsAtom } from "../state/server";
+
+export function preferredIssueLinkProjectId(
+  threadRef?: ScopedThreadRef,
+  trackers?: IssueTrackerConnectionList,
+  readShell?: typeof readThreadShell,
+) {
+  return trackers !== undefined && threadRef
+    ? (readShell ?? readThreadShell)(threadRef)?.projectId
+    : undefined;
+}
 
 /**
  * Opens an issue link beside the thread, and says whether it did. Anything else — a host no
@@ -43,6 +53,7 @@ export function useOpenIssueLink(
     if (serverConfigs.get(environmentId)?.environment.capabilities.issues !== true) return false;
     const target = resolveIssueLinkTarget({
       url: targetUrl,
+      preferredProjectId: preferredIssueLinkProjectId(threadRef, trackers),
       projects: readProjects().filter((project) => project.environmentId === environmentId),
       trackers,
     });
