@@ -14,6 +14,7 @@ import {
   type ThreadIssueKey,
   type ThreadIssueLinkSource,
 } from "@t3tools/contracts/issue";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -30,6 +31,7 @@ export interface LinkThreadIssueInput {
   readonly displayKey: string;
   readonly title: string;
   readonly source: ThreadIssueLinkSource;
+  readonly inferredFrom?: Pick<OrchestrationV2ThreadShell, "title" | "branch">;
 }
 
 export interface UnlinkThreadIssueInput {
@@ -90,6 +92,7 @@ const make = Effect.gen(function* () {
         displayKey: input.displayKey,
         title: input.title,
         source: input.source,
+        ...(input.inferredFrom && { inferredFrom: input.inferredFrom }),
       });
       return { alreadyLinked: false };
     },

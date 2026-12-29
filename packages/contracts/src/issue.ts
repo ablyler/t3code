@@ -595,9 +595,14 @@ export const ThreadIssueLink = Schema.Struct({
 });
 export type ThreadIssueLink = typeof ThreadIssueLink.Type;
 
-/** Issue keys are numbers or case-insensitive like ENG-7, and older links may store either case. */
+/** Shortcut accepts its display prefix on input, but story links and list entries use digits. */
+export function normalizeIssueKey(tracker: IssueTrackerKind, key: string): string {
+  const trimmed = key.trim();
+  return tracker === "shortcut" ? trimmed.replace(/^sc-(?=[1-9]\d*$)/iu, "") : trimmed;
+}
+
 export function threadIssueKeyOf(key: ThreadIssueKey): string {
-  return `${key.tracker}\u0000${key.host.trim().toLowerCase()}\u0000${key.scope.trim().toLowerCase()}\u0000${key.key.trim().toLowerCase()}`;
+  return `${key.tracker}\u0000${key.host.trim().toLowerCase()}\u0000${key.scope.trim().toLowerCase()}\u0000${normalizeIssueKey(key.tracker, key.key).toLowerCase()}`;
 }
 
 export function threadIssueKeysEqual(left: ThreadIssueKey, right: ThreadIssueKey): boolean {

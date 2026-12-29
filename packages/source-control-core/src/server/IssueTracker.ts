@@ -74,7 +74,9 @@ export interface IssueTarget extends IssueScopeTarget {
 
 /** An issue as the tracker sees it, before the service attaches project context. */
 export type TrackerIssueSummary = Omit<IssueSummary, "tracker" | "host" | "scope">;
-export type TrackerIssueLink = Pick<TrackerIssueSummary, "title" | "url" | "displayKey">;
+export type TrackerIssueLink = Pick<TrackerIssueSummary, "title" | "url" | "displayKey"> & {
+  readonly scope?: string | undefined;
+};
 
 export interface TrackerIssuePage {
   readonly items: ReadonlyArray<TrackerIssueSummary>;
@@ -83,6 +85,8 @@ export interface TrackerIssuePage {
 }
 
 export interface TrackerIssueDetail extends TrackerIssueSummary {
+  /** The owning scope when the URL only identifies a workspace. */
+  readonly scope?: string | undefined;
   readonly body: string;
   readonly viewer: string | null;
   readonly viewerPermissions: IssueViewerPermissions;
@@ -235,6 +239,8 @@ export interface IssueTrackerCredential {
  */
 export interface StandaloneIssueTrackerApi extends IssueTrackerApi {
   readonly standalone: StandaloneIssueTrackerDescriptor;
+  /** Keys identify issues across all scopes of an account, and detail supplies the scope. */
+  readonly workspaceScopedKeys?: boolean;
   /** Retains the workspace identity so canonical URLs can disambiguate repeated scope keys. */
   readonly parseIssueUrl: (url: URL) => (IssueLink & { readonly workspace: string }) | null;
   /**
