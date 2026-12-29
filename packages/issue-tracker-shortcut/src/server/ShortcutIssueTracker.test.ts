@@ -552,6 +552,34 @@ describe("ShortcutIssueTracker", () => {
     }),
   );
 
+  it.effect("keeps a story's deactivated owners but never assigns one anew", () =>
+    Effect.gen(function* () {
+      const { tracker, requests } = fakeShortcut({
+        "GET /workflows": () => [WORKFLOW_ENG],
+        "GET /members": () => [MEMBER_ALICE, MEMBER_BOB, MEMBER_DISABLED],
+        "GET /stories/98": () => story(98),
+        "GET /stories/99": () => story(99, { owner_ids: ["mem-old", "mem-bob"] }),
+        "PUT /stories/99": () => story(99),
+      });
+      const api = yield* tracker;
+
+      yield* api.update!({ ...TARGET, key: "99", assignees: ["olduser", "bob", "mem-alice"] });
+      yield* api.update!({ ...TARGET, key: "99", assignees: ["bob"] });
+      expect(requests.filter((r) => r.method === "PUT").map((r) => r.body)).toEqual([
+        { owner_ids: ["mem-old", "mem-bob", "mem-alice"] },
+        { owner_ids: ["mem-bob"] },
+      ]);
+
+      const refused = [
+        yield* Effect.flip(api.update!({ ...TARGET, key: "98", assignees: ["olduser"] })),
+        yield* Effect.flip(
+          api.create!({ ...TARGET, title: "New", body: "", labels: [], assignees: ["olduser"] }),
+        ),
+      ];
+      for (const error of refused) expect(error.detail).toContain("not an active member");
+    }),
+  );
+
   it.effect("lists active labels and workspace assignees as candidates", () =>
     Effect.gen(function* () {
       const { tracker } = fakeShortcut({

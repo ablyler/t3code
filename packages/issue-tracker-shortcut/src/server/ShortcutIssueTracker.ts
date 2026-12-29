@@ -75,6 +75,24 @@ function toState(state: ShortcutApi.ShortcutWorkflowState | undefined): IssueSta
     : { category: "open", name: state.name };
 }
 
+function isActive(member: ShortcutApi.ShortcutMember): boolean {
+  return member.disabled !== true && member.profile.deactivated !== true;
+}
+
+/** The one member an id, username or email names, or else everyone with that display name. */
+function membersNamed(
+  members: ReadonlyArray<ShortcutApi.ShortcutMember>,
+  named: string,
+): ReadonlyArray<ShortcutApi.ShortcutMember> {
+  const direct =
+    members.find((member) => member.id === named.trim()) ??
+    members.find((member) => sameText(member.profile.mention_name, named)) ??
+    members.find((member) => sameText(member.profile.email_address, named));
+  return direct === undefined
+    ? members.filter((member) => sameText(member.profile.name, named))
+    : [direct];
+}
+
 function toActor(member: ShortcutApi.ShortcutMember): IssueActor {
   return {
     login: member.profile.mention_name || member.id,
@@ -381,22 +399,19 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
     const resolveOwnerIds = Effect.fn("ShortcutIssueTracker.resolveOwnerIds")(function* (
       operation: string,
       assignees: ReadonlyArray<string>,
+      currentOwnerIds: ReadonlyArray<string> = [],
     ): Effect.fn.Return<ReadonlyArray<string>, IssueTrackerError> {
       if (assignees.length === 0) return [];
       const allMembers = yield* shortcut.members();
-      const active = allMembers.filter(
-        (member) => member.disabled !== true && member.profile.deactivated !== true,
+      const active = allMembers.filter(isActive);
+      // A write replaces every owner, so the ones a story keeps can include deactivated members.
+      const kept = allMembers.filter(
+        (member) => !isActive(member) && currentOwnerIds.includes(member.id),
       );
       const ids: string[] = [];
       for (const named of assignees) {
-        const direct =
-          active.find((member) => member.id === named.trim()) ??
-          active.find((member) => sameText(member.profile.mention_name, named)) ??
-          active.find((member) => sameText(member.profile.email_address, named));
-        const [match, duplicate] =
-          direct === undefined
-            ? active.filter((member) => sameText(member.profile.name, named))
-            : [direct];
+        const matches = membersNamed(active, named);
+        const [match, duplicate] = matches.length > 0 ? matches : membersNamed(kept, named);
         if (duplicate !== undefined) {
           return yield* ShortcutApi.fail(
             operation,
@@ -582,7 +597,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
         const ownerIds =
           input.assignees === undefined
             ? undefined
-            : yield* resolveOwnerIds("update", input.assignees);
+            : yield* resolveOwnerIds("update", input.assignees, story.owner_ids ?? []);
         const labels =
           input.labels === undefined
             ? undefined
@@ -616,12 +631,10 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, ShortcutApi.S
         const [allLabels, allMembers] = yield* Effect.all([shortcut.labels(), shortcut.members()], {
           concurrency: 2,
         });
-        const assignees = allMembers
-          .filter((member) => member.disabled !== true && member.profile.deactivated !== true)
-          .map((member) => ({
-            ...toActor(member),
-            id: member.id,
-          }));
+        const assignees = allMembers.filter(isActive).map((member) => ({
+          ...toActor(member),
+          id: member.id,
+        }));
         const labels = allLabels
           .filter((label) => label.archived !== true && label.name.trim().length > 0)
           .map((label) => ({
