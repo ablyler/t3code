@@ -1,6 +1,7 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   IssueOperationError,
+  normalizeIssueKey,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
@@ -128,7 +129,7 @@ const make = Effect.gen(function* () {
     const scope = yield* requireProjectScope(input.projectId, { key });
     return {
       ...scope,
-      key,
+      key: normalizeIssueKey(scope.tracker, key).toUpperCase(),
       url: null,
       writable: true,
     } satisfies ResolvedTarget;

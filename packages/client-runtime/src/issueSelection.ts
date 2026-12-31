@@ -46,15 +46,17 @@ export function matchingIssueAssignees(
     ),
     ...searched.filter((candidate) => !known.has(candidate.id)),
   ];
-  // The current assignee can be outside the team or the page the tracker returned. Until that
-  // page is read the list stays empty, so a picker still shows its loading or error state.
-  const current =
-    loaded && detail && singleAssignee(detail)
-      ? detail.assignees.find((actor) => !candidates.some((person) => sameLogin(person, actor)))
-      : undefined;
-  return current && foldSearchText(`${current.login} ${current.name ?? ""}`).includes(needle)
-    ? [asCandidate(current), ...candidates]
-    : candidates;
+  // A current assignee can be deactivated, or outside the team or the page the tracker returned.
+  // Until that page is read the list stays empty, so a picker still shows its loading or error state.
+  const missing =
+    loaded && detail && (singleAssignee(detail) || detail.tracker === "shortcut")
+      ? detail.assignees.filter(
+          (actor) =>
+            !candidates.some((person) => sameLogin(person, actor)) &&
+            foldSearchText(`${actor.login} ${actor.name ?? ""}`).includes(needle),
+        )
+      : [];
+  return missing.length > 0 ? [...missing.map(asCandidate), ...candidates] : candidates;
 }
 
 /** An assignee picker's list while the tracker searches past what it loaded; a stale answer never shows. */

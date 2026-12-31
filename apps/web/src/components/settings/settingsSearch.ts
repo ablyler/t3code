@@ -1551,7 +1551,7 @@ const SETTINGS_ROWS = [
     title: msg("Issue trackers"),
     to: "/settings/source-control",
     scope: "environment-defaults",
-    searchTerms: [msg("linear jira issues tracker team api key connect bind project")],
+    searchTerms: ["shortcut", msg("linear jira issues tracker team api key connect bind project")],
   },
   {
     id: "source-control",
